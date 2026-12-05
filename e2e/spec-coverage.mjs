@@ -55,8 +55,15 @@ async function collectE2eFiles(path) {
   return files;
 }
 
+export async function mainSpecs(root = projectRoot) {
+  const paths = [];
+  for await (const path of glob('openspec/specs/**/spec.md', { cwd: root })) paths.push(join(root, path));
+  if (!paths.length) throw new Error('No main specifications found.');
+  return paths.sort();
+}
+
 export async function run(specPaths, e2ePath = defaultE2ePath) {
-  const sources = specPaths?.length ? specPaths.map((path) => resolve(path)) : [await resolveSpec()];
+  const sources = specPaths?.length ? specPaths.map((path) => resolve(path)) : await mainSpecs();
   const specText = (await Promise.all(sources.map((path) => readFile(path, 'utf8')))).join('\n');
   const files = await collectE2eFiles(e2ePath);
   const e2eText = (await Promise.all(files.map((file) => readFile(file, 'utf8')))).join('\n');
