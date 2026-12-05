@@ -1,6 +1,9 @@
-import { app, BrowserWindow, session } from 'electron';
-import type { MediaAccessPermissionRequest } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, session } from 'electron';
+import type { IpcMainInvokeEvent, MediaAccessPermissionRequest } from 'electron';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 
+import { exportChannel, exportFileName, type ExportRequest, type ExportResult } from './conversation-export';
 import { BUDDY_ORIGIN, isTrustedAudioPermission, isTrustedNavigation } from './permission-policy';
 
 // Microphone access is granted only when both Electron permission paths agree:
@@ -42,6 +45,27 @@ function hardenWindow(win: BrowserWindow): void {
   win.webContents.on('will-redirect', blockUntrustedNavigation);
 }
 
+async function saveConversation(event: IpcMainInvokeEvent, request: ExportRequest): Promise<ExportResult> {
+  if (!isTrustedNavigation(event.senderFrame?.url ?? '') || !request.content.trim()) return { status: 'error' };
+
+  const options = {
+    defaultPath: exportFileName(new Date()),
+    filters: [{ name: 'Markdown', extensions: ['md'] }],
+  };
+  const owner = BrowserWindow.fromWebContents(event.sender);
+  const { canceled, filePath } = owner
+    ? await dialog.showSaveDialog(owner, options)
+    : await dialog.showSaveDialog(options);
+  if (canceled || !filePath) return { status: 'cancelled' };
+
+  try {
+    await writeFile(filePath, request.content, 'utf8');
+    return { status: 'saved', path: filePath };
+  } catch {
+    return { status: 'error' };
+  }
+}
+
 function createWindow(): void {
   const win = new BrowserWindow({
     width: 960,
@@ -57,6 +81,7 @@ function createWindow(): void {
       nodeIntegration: false,
       sandbox: true,
       webSecurity: true,
+      preload: join(__dirname, 'preload.js'),
     },
   });
 
@@ -66,6 +91,7 @@ function createWindow(): void {
 }
 
 app.whenReady().then(() => {
+  ipcMain.handle(exportChannel, saveConversation);
   applyPermissionPolicy();
   createWindow();
 
