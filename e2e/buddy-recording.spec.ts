@@ -7,7 +7,7 @@ import {
 } from "@playwright/test";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { createConnection } from "node:net";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -415,6 +415,163 @@ test("denial and early keyup leave recording inactive", async () => {
     await expect(page.getByRole("button", { name: "Записать" })).toBeVisible();
   } finally {
     if (app) await app.close();
+    await stopProcess(server);
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+async function recordTurn(page: Page, reply: string): Promise<void> {
+  const response = page.waitForResponse(
+    (value) => value.url().endsWith("/v1/turns") && value.status() === 200,
+  );
+  await page.locator(".conversation").click();
+  await page.keyboard.down("Space");
+  await expect(
+    page.getByRole("button", { name: "Остановить и отправить" }),
+  ).toBeVisible();
+  await page.keyboard.up("Space");
+  await response;
+  await expect(page.getByText(reply, { exact: true })).toBeVisible();
+}
+
+async function stubSaveDialog(
+  app: ElectronApplication,
+  result: { canceled: boolean; filePath?: string },
+): Promise<void> {
+  await app.evaluate(({ dialog }, saveResult) => {
+    dialog.showSaveDialog = async () => saveResult;
+  }, result);
+}
+
+test("[EXP-01][EXP-02] enables Export only after a reply exists", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
+  let server: ChildProcess | undefined;
+  let app: ElectronApplication | undefined;
+  try {
+    server = await startGo(scratch);
+    app = await launchBuddy(join(scratch, "electron-profile"));
+    const page = await app.firstWindow();
+    const exportButton = page.getByRole("button", { name: "Export" });
+    await expect(exportButton).toBeDisabled();
+
+    await recordTurn(page, "That sounds great!");
+    await expect(exportButton).toBeEnabled();
+  } finally {
+    await closeBuddy(app, "EXP-01-EXP-02");
+    await stopProcess(server);
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+test("[EXP-03][EXP-05] saves ordered Markdown with You and Buddy labels", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
+  const target = join(scratch, "chat.md");
+  let server: ChildProcess | undefined;
+  let app: ElectronApplication | undefined;
+  try {
+    server = await startGo(scratch);
+    app = await launchBuddy(join(scratch, "electron-profile"));
+    const page = await app.firstWindow();
+    await recordTurn(page, "That sounds great!");
+    await recordTurn(page, "I remember your English practice.");
+    await stubSaveDialog(app, { canceled: false, filePath: target });
+
+    await page.getByRole("button", { name: "Export" }).click();
+    await expect(page.getByRole("status")).toHaveText("Чат успешно экспортирован.");
+
+    const markdown = await readFile(target, "utf8");
+    const lines = [
+      "**You:** I like to practice English",
+      "**Buddy:** That sounds great!",
+      "**You:** I like to practice English",
+      "**Buddy:** I remember your English practice.",
+    ];
+    let position = 0;
+    for (const line of lines) {
+      const index = markdown.indexOf(line, position);
+      expect(index, line).toBeGreaterThanOrEqual(position);
+      position = index + line.length;
+    }
+  } finally {
+    await closeBuddy(app, "EXP-03-EXP-05");
+    await stopProcess(server);
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+test("[EXP-04] cancelled save creates no file", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
+  let server: ChildProcess | undefined;
+  let app: ElectronApplication | undefined;
+  try {
+    server = await startGo(scratch);
+    app = await launchBuddy(join(scratch, "electron-profile"));
+    const page = await app.firstWindow();
+    await recordTurn(page, "That sounds great!");
+    await stubSaveDialog(app, { canceled: true });
+
+    await page.getByRole("button", { name: "Export" }).click();
+    await expect(page.getByText("That sounds great!", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Export" })).toBeEnabled();
+    await expect(page.getByRole("status")).toHaveCount(0);
+  } finally {
+    await closeBuddy(app, "EXP-04");
+    await stopProcess(server);
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+test("[EXP-06] export after restart contains only the new session", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
+  const target = join(scratch, "second.md");
+  const profile = join(scratch, "electron-profile");
+  let server: ChildProcess | undefined;
+  let app: ElectronApplication | undefined;
+  try {
+    server = await startGo(scratch);
+    const first = await launchBuddy(profile);
+    await recordTurn((await first.firstWindow()), "That sounds great!");
+    await first.close();
+
+    app = await launchBuddy(profile);
+    const page = await app.firstWindow();
+    await expect(page.getByRole("button", { name: "Export" })).toBeDisabled();
+    await recordTurn(page, "That sounds great!");
+    await stubSaveDialog(app, { canceled: false, filePath: target });
+    await page.getByRole("button", { name: "Export" }).click();
+    await expect(page.getByRole("status")).toHaveText("Чат успешно экспортирован.");
+
+    const markdown = await readFile(target, "utf8");
+    expect(markdown.match(/\*\*You:\*\*/g)).toHaveLength(1);
+    expect(markdown.match(/\*\*Buddy:\*\*/g)).toHaveLength(1);
+  } finally {
+    await closeBuddy(app, "EXP-06");
+    await stopProcess(server);
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+test("[EXP-07] shows an error when the file cannot be written", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
+  let server: ChildProcess | undefined;
+  let app: ElectronApplication | undefined;
+  try {
+    server = await startGo(scratch);
+    app = await launchBuddy(join(scratch, "electron-profile"));
+    const page = await app.firstWindow();
+    await recordTurn(page, "That sounds great!");
+    await stubSaveDialog(app, {
+      canceled: false,
+      filePath: join(scratch, "missing-dir", "chat.md"),
+    });
+
+    await page.getByRole("button", { name: "Export" }).click();
+    await expect(
+      page.getByText("Не удалось сохранить файл. Попробуйте ещё раз."),
+    ).toBeVisible();
+    await expect(page.getByText("That sounds great!", { exact: true })).toBeVisible();
+  } finally {
+    await closeBuddy(app, "EXP-07");
     await stopProcess(server);
     await rm(scratch, { recursive: true, force: true });
   }

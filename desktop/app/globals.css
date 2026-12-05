@@ -18,4 +18,5 @@ button:disabled { opacity: .55; cursor: default; }
 button.recording { background: #a64b3c; }
 footer span { color: #625f57; }
 footer small { width: 100%; color: #716d64; }
+.toast { width: 100%; padding: 10px 14px; border-radius: 10px; background: #3e5b4b; color: white; font-weight: 650; }
 @media (max-width: 560px) { .shell { padding: 20px 18px; } .conversation { padding-inline: 0; } }

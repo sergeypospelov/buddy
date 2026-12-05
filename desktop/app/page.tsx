@@ -2,15 +2,24 @@
 
 import { useEffect, useRef, useState } from 'react';
 
+import { buildConversationMarkdown, type ExportResult } from '../main/conversation-export';
+
 type Message = { role: 'user' | 'buddy'; text: string };
 type Status = 'ready' | 'recording' | 'waiting';
 type FailedTurn = { audio: Blob; history: Message[]; retryable: boolean };
+
+declare global {
+  interface Window {
+    buddyExport?: { saveMarkdown: (content: string) => Promise<ExportResult> };
+  }
+}
 
 const maxHistoryMessages = 100;
 
 export default function Home() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [status, setStatus] = useState<Status>('ready');
+  const [exported, setExported] = useState(false);
   const [notice, setNotice] = useState('Перед первой отправкой запись и текст диалога будут переданы в Groq для обработки.');
   const [failedTurn, setFailedTurn] = useState<FailedTurn | null>(null);
   const recorder = useRef<MediaRecorder | null>(null);
@@ -72,6 +81,14 @@ export default function Home() {
     setNotice('Новый разговор начат.');
   };
 
+  const exportConversation = async () => {
+    setExported(false);
+    const content = buildConversationMarkdown(messages, new Date());
+    const result = await window.buddyExport?.saveMarkdown(content);
+    if (result?.status === 'saved') setExported(true);
+    else if (result?.status === 'error') setNotice('Не удалось сохранить файл. Попробуйте ещё раз.');
+  };
+
   const startRecording = async (fromSpace = false) => {
     if (status !== 'ready' || messages.length >= maxHistoryMessages) {
       if (messages.length >= maxHistoryMessages) setNotice('История заполнена. Начните новый разговор.');
@@ -113,6 +130,12 @@ export default function Home() {
       setNotice('Не удалось включить микрофон. Разрешите Buddy доступ: Системные настройки macOS → Конфиденциальность и безопасность → Микрофон.');
     }
   };
+
+  useEffect(() => {
+    if (!exported) return;
+    const timer = setTimeout(() => setExported(false), 3000);
+    return () => clearTimeout(timer);
+  }, [exported]);
 
   useEffect(() => {
     void fetch('/healthz').then((response) => {
@@ -160,6 +183,6 @@ export default function Home() {
       {messages.length === 0 ? <p className="empty">Чтобы начать, скажите что-нибудь по-английски.</p> : messages.map((message, index) => <article className={`message ${message.role}`} key={`${message.role}-${index}`}><div className="label">{message.role === 'user' ? 'Вы' : 'Buddy'}</div><p lang="en">{message.text}</p></article>)}
       {status === 'waiting' && <p className="waiting">Ждём ответ Buddy…</p>}
     </section>
-    <footer><button className={status === 'recording' ? 'recording' : ''} onClick={() => status === 'recording' ? stopRecording() : void startRecording()} disabled={status === 'waiting' || historyFull}>{status === 'recording' ? 'Остановить и отправить' : 'Записать'}</button>{failedTurn?.retryable && <button onClick={() => void sendTurn(failedTurn.audio, failedTurn.history)} disabled={status === 'waiting'}>Повторить</button>}{failedTurn && !failedTurn.retryable && <button onClick={() => setFailedTurn(null)} disabled={status === 'waiting'}>Записать заново</button>}<span>{status === 'recording' ? 'Говорите по-английски.' : 'Зажмите пробел, чтобы говорить. Отпустите, чтобы остановить запись.'}</span>{notice && <small>{notice}</small>}</footer>
+    <footer>{exported && <div className="toast" role="status">Чат успешно экспортирован.</div>}<button className={status === 'recording' ? 'recording' : ''} onClick={() => status === 'recording' ? stopRecording() : void startRecording()} disabled={status === 'waiting' || historyFull}>{status === 'recording' ? 'Остановить и отправить' : 'Записать'}</button><button onClick={() => void exportConversation()} disabled={messages.length === 0}>Export</button>{failedTurn?.retryable && <button onClick={() => void sendTurn(failedTurn.audio, failedTurn.history)} disabled={status === 'waiting'}>Повторить</button>}{failedTurn && !failedTurn.retryable && <button onClick={() => setFailedTurn(null)} disabled={status === 'waiting'}>Записать заново</button>}<span>{status === 'recording' ? 'Говорите по-английски.' : 'Зажмите пробел, чтобы говорить. Отпустите, чтобы остановить запись.'}</span>{notice && <small>{notice}</small>}</footer>
   </main>;
 }
