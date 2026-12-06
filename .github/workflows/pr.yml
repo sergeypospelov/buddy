@@ -73,14 +73,14 @@ jobs:
           BUDDY_E2E_VIDEO_DIR: ${{ runner.temp }}/buddy-video
         run: |
           npx --no-install playwright install ffmpeg
-          xvfb-run -a npm test -- --grep '\[SD-'
+          xvfb-run -a npm test -- --grep '\[[A-Z]+-[0-9]'
       - name: Upload videos
         if: github.event_name == 'pull_request'
         id: videos
         uses: actions/upload-artifact@v4
         with:
           name: buddy-e2e-videos
-          path: ${{ runner.temp }}/buddy-video/e2e-SD-*.webm
+          path: ${{ runner.temp }}/buddy-video/e2e-*.webm
           if-no-files-found: error
           retention-days: 7
       - name: Link videos in job summary

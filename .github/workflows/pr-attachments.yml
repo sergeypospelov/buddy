@@ -59,11 +59,11 @@ jobs:
           body=$(mktemp ./comment.XXXXXX)
           printf '%s\n\n### Видео E2E · %s\n' "$marker" "${SHA:0:8}" > "$body"
           shopt -s nullglob
-          files=(e2e-SD-*.webm)
+          files=(e2e-*.webm)
           (( ${#files[@]} > 0 && ${#files[@]} <= 50 ))
           args=()
           for f in "${files[@]}"; do
-            [[ "$f" =~ ^e2e-SD-[0-9]{3}(-SD-[0-9]{3})*\.webm$ && -f "$f" && ! -L "$f" && -s "$f" ]]
+            [[ "$f" =~ ^e2e-[A-Z]+-[0-9]{3}(-[A-Z]+-[0-9]{3})*\.webm$ && -f "$f" && ! -L "$f" && -s "$f" ]]
             printf '\n%s\n\n![](%s)\n' "${f%.webm}" "$f" >> "$body"
             args+=(--attach "$f")
           done

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { BUDDY_ORIGIN, isTrustedAudioPermission, isTrustedNavigation } from './permission-policy';
+import { BUDDY_ORIGIN, isTrustedAudioPermission, isTrustedClipboardWrite, isTrustedDownload, isTrustedNavigation, uniqueFileName } from './permission-policy';
 
 const trustedAudio = {
   permission: 'media',
@@ -42,4 +42,25 @@ test('navigation stays on the Buddy origin', () => {
   assert.equal(isTrustedNavigation(`${BUDDY_ORIGIN}/some/path`), true);
   assert.equal(isTrustedNavigation('https://example.com'), false);
   assert.equal(isTrustedNavigation('about:blank'), false);
+});
+
+test('allows clipboard writes only for the Buddy main frame', () => {
+  const write = { permission: 'clipboard-sanitized-write', origin: `${BUDDY_ORIGIN}/`, isMainFrame: true };
+  assert.equal(isTrustedClipboardWrite(write), true);
+  assert.equal(isTrustedClipboardWrite({ ...write, isMainFrame: false }), false);
+  assert.equal(isTrustedClipboardWrite({ ...write, origin: 'https://example.com' }), false);
+  assert.equal(isTrustedClipboardWrite({ ...write, permission: 'clipboard-read' }), false);
+  assert.equal(isTrustedAudioPermission({ ...write, mediaTypes: ['audio'] }), false);
+});
+
+test('downloads are accepted only from the Buddy page', () => {
+  assert.equal(isTrustedDownload(`${BUDDY_ORIGIN}/`), true);
+  assert.equal(isTrustedDownload('https://example.com/'), false);
+});
+
+test('download names never overwrite existing files', () => {
+  const taken = new Set(['talk.md', 'talk (1).md']);
+  assert.equal(uniqueFileName('new.md', (name) => taken.has(name)), 'new.md');
+  assert.equal(uniqueFileName('talk.md', (name) => taken.has(name)), 'talk (2).md');
+  assert.equal(uniqueFileName('../evil.md', () => false), '.._evil.md');
 });

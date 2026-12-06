@@ -2,12 +2,14 @@
 
 Buddy — десктопное приложение для практики разговорного английского. Зажмите пробел, скажите фразу и отпустите: в ленте появятся транскрипт и ответ Buddy на английском. Вместо пробела можно использовать кнопку записи. Аудио распознаётся в Groq; для ответа туда передаются транскрипт и история текущего разговора.
 
+Кроме голосового диалога Buddy умеет: предложить тему для разминки, сменить собеседника и сложность речи, скопировать реплику, скачать разговор в `.md` и сделать итоговый разбор с оценками и упражнением по ошибке. Поведение описано в спецификациях [`openspec/specs/`](openspec/specs/).
+
 [Будущие улучшения Buddy](tasks.md) — 20 идей с оценками сложности, критериями приёмки и диаграммой зависимостей.
 
 ## Структура репозитория
 
 - `desktop/` — окно Electron (`main/`) и интерфейс на Next.js (`app/`).
-- `server/` — Go-бэкенд: принимает запись и историю диалога, обращается к Groq.
+- `server/` — Go-бэкенд: принимает запись и историю диалога, обращается к Groq. API: `POST /v1/turns` (реплика), `POST /v1/review` (итоговый разбор), `POST /v1/practice/task` и `POST /v1/practice/attempt` (упражнение по замечанию).
 - `e2e/` — сквозные тесты Playwright и Docker-образ для запуска под Linux.
 - `openspec/` — спецификации продукта и архив изменений.
 
@@ -44,7 +46,7 @@ docker run --init --rm --shm-size=1g \
   -v "$PWD/e2e/test-results/video:/videos" \
   -v "$HOME/Library/Caches/buddy-playwright-linux:/home/node/.cache/ms-playwright" \
   -e BUDDY_E2E_DEMO=1 -e BUDDY_E2E_VIDEO_DIR=/videos \
-  buddy-e2e:local sh -ec 'npx --no-install playwright install ffmpeg && xvfb-run -a npm test -- --grep "\[SD-"'
+  buddy-e2e:local sh -ec 'npx --no-install playwright install ffmpeg && xvfb-run -a npm test -- --grep "\[[A-Z]+-[0-9]"'
 ```
 
 Окно откроется только на виртуальном экране Linux внутри контейнера. Ролики появятся на Mac в `e2e/test-results/video/`. Для повторной записи без изменений достаточно `docker run`; после изменения кода пересоберите образ. Устанавливать Xvfb на Mac или передавать `.env` не нужно.
@@ -55,7 +57,9 @@ docker run --init --rm --shm-size=1g \
 cd e2e
 npx --no-install playwright install ffmpeg  # один раз: видеокодер Playwright
 BUDDY_E2E_DEMO=1 BUDDY_E2E_VIDEO_DIR="$PWD/test-results/video" \
-  xvfb-run -a npm test -- --grep '\[SD-'
+  xvfb-run -a npm test -- --grep '\[[A-Z]+-[0-9]'
 ```
 
-Xvfb даёт Electron виртуальный экран. Playwright сам выполняет сценарии с небольшим замедлением (`slowMo: 150` мс) и записывает окно в `e2e/test-results/video/e2e-SD-*.webm`. Физический микрофон и ключ Groq не нужны. Для pull request это делает [GitHub Actions](.github/workflows/pr.yml).
+Сквозную демонстрацию всех возможностей одним роликом даёт `e2e/demo-tour.spec.ts`: он запускается только с `BUDDY_E2E_TOUR=1`, а экран Xvfb можно записать, например, через `ffmpeg -f x11grab`.
+
+Xvfb даёт Electron виртуальный экран. Playwright сам выполняет сценарии с небольшим замедлением (`slowMo: 150` мс) и записывает окно в `e2e/test-results/video/e2e-<ID сценария>.webm`. Физический микрофон и ключ Groq не нужны. Для pull request это делает [GitHub Actions](.github/workflows/pr.yml).

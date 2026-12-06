@@ -19,6 +19,7 @@ type fakeAI struct {
 	transcript, reply string
 	calls             []string
 	err               error
+	opts              ReplyOptions
 }
 
 func (f *fakeAI) Transcribe(_ context.Context, audio []byte) (string, error) {
@@ -26,7 +27,8 @@ func (f *fakeAI) Transcribe(_ context.Context, audio []byte) (string, error) {
 	f.audio = append([]byte(nil), audio...)
 	return f.transcript, f.err
 }
-func (f *fakeAI) Reply(_ context.Context, history []DialogueMessage, transcript string) (string, error) {
+func (f *fakeAI) Reply(_ context.Context, history []DialogueMessage, transcript string, opts ReplyOptions) (string, error) {
+	f.opts = opts
 	f.calls = append(f.calls, "reply")
 	f.history = append([]DialogueMessage(nil), history...)
 	if f.err != nil {

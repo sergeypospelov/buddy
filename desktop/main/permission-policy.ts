@@ -31,3 +31,35 @@ function originOf(url: string): string | null {
     return null;
   }
 }
+
+export type ClipboardAttempt = {
+  permission: string;
+  origin: string;
+  isMainFrame: boolean;
+};
+
+// The Buddy window may write plain text to the clipboard (the «Копировать»
+// action). Reading the clipboard stays denied.
+export function isTrustedClipboardWrite(attempt: ClipboardAttempt): boolean {
+  return attempt.permission === 'clipboard-sanitized-write'
+    && attempt.isMainFrame
+    && originOf(attempt.origin) === BUDDY_ORIGIN;
+}
+
+// A download is accepted only when it is started by the Buddy page itself.
+export function isTrustedDownload(pageUrl: string): boolean {
+  return originOf(pageUrl) === BUDDY_ORIGIN;
+}
+
+/** Returns `name`, or `name (1)`, `name (2)`… before the extension, whichever is free. */
+export function uniqueFileName(name: string, exists: (candidate: string) => boolean): string {
+  const safe = name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_') || 'download';
+  if (!exists(safe)) return safe;
+  const dot = safe.lastIndexOf('.');
+  const stem = dot > 0 ? safe.slice(0, dot) : safe;
+  const ext = dot > 0 ? safe.slice(dot) : '';
+  for (let i = 1; ; i++) {
+    const candidate = `${stem} (${i})${ext}`;
+    if (!exists(candidate)) return candidate;
+  }
+}

@@ -1,7 +1,10 @@
+import { existsSync, mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+
 import { app, BrowserWindow, session } from 'electron';
 import type { MediaAccessPermissionRequest } from 'electron';
 
-import { BUDDY_ORIGIN, isTrustedAudioPermission, isTrustedNavigation } from './permission-policy';
+import { BUDDY_ORIGIN, isTrustedAudioPermission, isTrustedClipboardWrite, isTrustedDownload, isTrustedNavigation, uniqueFileName } from './permission-policy';
 
 // Microphone access is granted only when both Electron permission paths agree:
 // the synchronous check and the asynchronous request.
@@ -9,6 +12,10 @@ function applyPermissionPolicy(): void {
   const buddySession = session.defaultSession;
 
   buddySession.setPermissionRequestHandler((_contents, permission, callback, details) => {
+    if (permission === 'clipboard-sanitized-write') {
+      callback(isTrustedClipboardWrite({ permission, origin: details.requestingUrl, isMainFrame: details.isMainFrame }));
+      return;
+    }
     const mediaTypes = (details as MediaAccessPermissionRequest).mediaTypes ?? [];
     callback(
       isTrustedAudioPermission({
@@ -21,6 +28,9 @@ function applyPermissionPolicy(): void {
   });
 
   buddySession.setPermissionCheckHandler((_contents, permission, requestingOrigin, details) => {
+    if (permission === 'clipboard-sanitized-write') {
+      return isTrustedClipboardWrite({ permission, origin: details.requestingUrl ?? requestingOrigin, isMainFrame: details.isMainFrame });
+    }
     return isTrustedAudioPermission({
       permission,
       origin: details.requestingUrl ?? requestingOrigin,
@@ -29,6 +39,20 @@ function applyPermissionPolicy(): void {
       // `video` or `unknown` type is denied by the policy.
       mediaTypes: [details.mediaType ?? 'audio'],
     });
+  });
+}
+
+// «Скачать .md» saves straight into the Downloads folder, like a browser does
+// by default, without a dialog and without overwriting existing files.
+function saveDownloads(): void {
+  session.defaultSession.on('will-download', (event, item, contents) => {
+    if (!contents || !isTrustedDownload(contents.getURL())) {
+      event.preventDefault();
+      return;
+    }
+    const dir = app.getPath('downloads');
+    mkdirSync(dir, { recursive: true });
+    item.setSavePath(join(dir, uniqueFileName(item.getFilename(), (name) => existsSync(join(dir, name)))));
   });
 }
 
@@ -67,6 +91,7 @@ function createWindow(): void {
 
 app.whenReady().then(() => {
   applyPermissionPolicy();
+  saveDownloads();
   createWindow();
 
   app.on('activate', () => {
