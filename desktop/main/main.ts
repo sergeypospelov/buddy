@@ -1,7 +1,10 @@
-import { app, BrowserWindow, session } from 'electron';
+import { app, BrowserWindow, clipboard, ipcMain, session } from 'electron';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import type { MediaAccessPermissionRequest } from 'electron';
 
 import { BUDDY_ORIGIN, isTrustedAudioPermission, isTrustedNavigation } from './permission-policy';
+import { isCopyAllowed } from './export-policy';
 
 // Microphone access is granted only when both Electron permission paths agree:
 // the synchronous check and the asynchronous request.
@@ -57,6 +60,7 @@ function createWindow(): void {
       nodeIntegration: false,
       sandbox: true,
       webSecurity: true,
+      preload: join(__dirname, 'preload.js'),
     },
   });
 
@@ -67,6 +71,20 @@ function createWindow(): void {
 
 app.whenReady().then(() => {
   applyPermissionPolicy();
+  ipcMain.handle('buddy:copy', (_event, text: unknown) => {
+    if (!isCopyAllowed(text)) return false;
+    clipboard.writeText(text);
+    return true;
+  });
+  ipcMain.handle('buddy:export-markdown', async (_event, markdown: unknown) => {
+    if (typeof markdown !== 'string' || markdown.length === 0 || markdown.length > 1_048_576) return null;
+    const downloads = app.getPath('downloads');
+    await mkdir(downloads, { recursive: true });
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const file = join(downloads, `buddy-conversation-${stamp}.md`);
+    await writeFile(file, markdown, { encoding: 'utf8', flag: 'wx' });
+    return file;
+  });
   createWindow();
 
   app.on('activate', () => {

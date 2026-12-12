@@ -45,7 +45,7 @@ func (ai *e2eFakeAI) Transcribe(_ context.Context, audio []byte) (string, error)
 	return "I like to practice English", nil
 }
 
-func (ai *e2eFakeAI) Reply(_ context.Context, history []DialogueMessage, _ string) (string, error) {
+func (ai *e2eFakeAI) Reply(_ context.Context, history []DialogueMessage, _ string, partner, level string) (string, error) {
 	ai.mu.Lock()
 	defer ai.mu.Unlock()
 	if ai.retryTest {

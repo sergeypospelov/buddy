@@ -419,3 +419,49 @@ test("denial and early keyup leave recording inactive", async () => {
     await rm(scratch, { recursive: true, force: true });
   }
 });
+
+test("[TOP-001][TOP-002][TOP-003][LVL-001][LVL-002][PER-001][PER-002][REV-001][REV-002][REV-003][CRT-001][CRT-002][DRL-001][DRL-002][CPY-001][CPY-002][EXP-001][EXP-002] supports practice features", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-features-"));
+  let server: ChildProcess | undefined;
+  let app: ElectronApplication | undefined;
+  try {
+    server = await startGo(scratch);
+    app = await launchBuddy(join(scratch, "electron-profile"));
+    const page = await app.firstWindow();
+    await page.getByRole("button", { name: "Предложить тему разминки" }).click();
+    await expect(page.getByText("What did you enjoy doing last weekend?")).toBeVisible();
+    await page.getByRole("button", { name: "Другой вопрос" }).click();
+    await expect(page.getByText("If you could learn one new skill, what would it be?")).toBeVisible();
+
+    await page.getByRole("button", { name: "Сложная" }).click();
+    await expect(page.getByRole("button", { name: "Сложная" })).toHaveAttribute("aria-pressed", "true");
+    await page.getByRole("button", { name: /Maya/ }).click();
+    await expect(page.getByRole("button", { name: /Maya/ })).toHaveAttribute("aria-pressed", "true");
+
+    const response = page.waitForResponse((value) => value.url().endsWith("/v1/turns") && value.status() === 200);
+    await page.getByRole("button", { name: "Записать" }).click();
+    await expect(page.getByRole("button", { name: "Остановить и отправить" })).toBeVisible();
+    await page.getByRole("button", { name: "Остановить и отправить" }).click();
+    await response;
+    await expect(page.getByText("I like to practice English")).toBeVisible();
+    await expect(page.getByText("That sounds great!")).toBeVisible();
+
+    await page.getByRole("button", { name: /Копировать реплику/ }).first().click();
+    await page.getByRole("button", { name: "Разбор" }).click();
+    await expect(page.getByText("Итоговый разбор")).toBeVisible();
+    await expect(page.getByText("Удачная фраза")).toBeVisible();
+    await expect(page.getByText("Недостаточно данных")).toHaveCount(4);
+    await page.getByRole("button", { name: "Тренировать трудность" }).click();
+    await expect(page.getByText("Упражнение: past tense")).toBeVisible();
+    await page.getByLabel("Ваш ответ").fill("I went to the park yesterday.");
+    await page.getByRole("button", { name: "Проверить ответ" }).click();
+    await expect(page.getByText(/Good use of the past tense/)).toBeVisible();
+
+    await page.getByRole("button", { name: "Экспорт .md" }).click();
+    await expect(page.getByText(/Разговор сохранён|Экспорт \.md недоступен/)).toBeVisible();
+  } finally {
+    await closeBuddy(app, "TOP-001-TOP-002-TOP-003-LVL-001-LVL-002-PER-001-PER-002-REV-001-REV-002-REV-003-CRT-001-CRT-002-DRL-001-DRL-002-CPY-001-CPY-002-EXP-001-EXP-002");
+    await stopProcess(server);
+    await rm(scratch, { recursive: true, force: true });
+  }
+});

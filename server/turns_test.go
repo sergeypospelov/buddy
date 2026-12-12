@@ -19,6 +19,7 @@ type fakeAI struct {
 	transcript, reply string
 	calls             []string
 	err               error
+	partner, level    string
 }
 
 func (f *fakeAI) Transcribe(_ context.Context, audio []byte) (string, error) {
@@ -26,9 +27,10 @@ func (f *fakeAI) Transcribe(_ context.Context, audio []byte) (string, error) {
 	f.audio = append([]byte(nil), audio...)
 	return f.transcript, f.err
 }
-func (f *fakeAI) Reply(_ context.Context, history []DialogueMessage, transcript string) (string, error) {
+func (f *fakeAI) Reply(_ context.Context, history []DialogueMessage, transcript, partner, level string) (string, error) {
 	f.calls = append(f.calls, "reply")
 	f.history = append([]DialogueMessage(nil), history...)
+	f.partner, f.level = partner, level
 	if f.err != nil {
 		return "", f.err
 	}
@@ -131,4 +133,26 @@ func textHeader(name, filename, contentType string) textproto.MIMEHeader {
 	h.Set("Content-Disposition", "form-data; name=\""+name+"\"; filename=\""+filename+"\"")
 	h.Set("Content-Type", contentType)
 	return h
+}
+
+func TestTurnAcceptsPartnerAndLevel(t *testing.T) {
+	fake := &fakeAI{transcript: "hello", reply: "Hi"}
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	p, _ := mw.CreatePart(textHeader("audio", "turn.webm", "audio/webm"))
+	p.Write([]byte("x"))
+	mw.WriteField("history", `[]`)
+	mw.WriteField("partner", "barista")
+	mw.WriteField("level", "complex")
+	mw.Close()
+	req := httptest.NewRequest(http.MethodPost, "/v1/turns", &body)
+	req.Header.Set("Content-Type", "multipart/form-data; boundary="+mw.Boundary())
+	rr := httptest.NewRecorder()
+	newTurnHandler(fake).ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	if fake.partner != "barista" || fake.level != "complex" {
+		t.Fatalf("partner=%q level=%q", fake.partner, fake.level)
+	}
 }
