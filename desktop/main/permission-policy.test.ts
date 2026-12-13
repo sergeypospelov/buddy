@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { BUDDY_ORIGIN, isTrustedAudioPermission, isTrustedNavigation } from './permission-policy';
+import { BUDDY_ORIGIN, isTrustedAudioPermission, isTrustedNavigation, isTrustedPermission } from './permission-policy';
 
 const trustedAudio = {
   permission: 'media',
@@ -25,6 +25,14 @@ test('denies non-media permissions', () => {
   for (const permission of ['geolocation', 'notifications', 'display-capture', 'openExternal']) {
     assert.equal(isTrustedAudioPermission({ ...trustedAudio, permission }), false, permission);
   }
+});
+
+test('allows clipboard writes only for the main frame of the Buddy origin', () => {
+  const clipboardWrite = { ...trustedAudio, permission: 'clipboard-sanitized-write' };
+  assert.equal(isTrustedPermission(clipboardWrite), true);
+  assert.equal(isTrustedPermission({ ...clipboardWrite, origin: 'https://example.com' }), false);
+  assert.equal(isTrustedPermission({ ...clipboardWrite, isMainFrame: false }), false);
+  assert.equal(isTrustedPermission({ ...clipboardWrite, permission: 'clipboard-read' }), false);
 });
 
 test('denies media requests outside the Buddy origin', () => {

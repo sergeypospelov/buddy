@@ -1,9 +1,9 @@
 import { app, BrowserWindow, session } from 'electron';
 import type { MediaAccessPermissionRequest } from 'electron';
 
-import { BUDDY_ORIGIN, isTrustedAudioPermission, isTrustedNavigation } from './permission-policy';
+import { BUDDY_ORIGIN, isTrustedNavigation, isTrustedPermission } from './permission-policy';
 
-// Microphone access is granted only when both Electron permission paths agree:
+// Microphone and clipboard access is granted only when both Electron permission paths agree:
 // the synchronous check and the asynchronous request.
 function applyPermissionPolicy(): void {
   const buddySession = session.defaultSession;
@@ -11,7 +11,7 @@ function applyPermissionPolicy(): void {
   buddySession.setPermissionRequestHandler((_contents, permission, callback, details) => {
     const mediaTypes = (details as MediaAccessPermissionRequest).mediaTypes ?? [];
     callback(
-      isTrustedAudioPermission({
+      isTrustedPermission({
         permission,
         origin: details.requestingUrl,
         isMainFrame: details.isMainFrame,
@@ -21,7 +21,7 @@ function applyPermissionPolicy(): void {
   });
 
   buddySession.setPermissionCheckHandler((_contents, permission, requestingOrigin, details) => {
-    return isTrustedAudioPermission({
+    return isTrustedPermission({
       permission,
       origin: details.requestingUrl ?? requestingOrigin,
       isMainFrame: details.isMainFrame,
