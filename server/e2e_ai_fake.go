@@ -59,7 +59,7 @@ func (ai *e2eFakeAI) Reply(_ context.Context, history []DialogueMessage, _ strin
 			}
 		}
 	}
-	ai.lastHistory = append([]DialogueMessage(nil), history...)
+	ai.lastHistory = append([]DialogueMessage{}, history...)
 	if len(history) == 2 &&
 		history[0].Role == "user" && history[0].Text == "I like to practice English" &&
 		history[1].Role == "buddy" && history[1].Text == "That sounds great!" {
