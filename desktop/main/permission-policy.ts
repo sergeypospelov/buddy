@@ -20,6 +20,18 @@ export function isTrustedAudioPermission(attempt: PermissionAttempt): boolean {
   return attempt.mediaTypes.length > 0 && attempt.mediaTypes.every((type) => type === 'audio');
 }
 
+// The renderer may write text to the system clipboard, but only from the
+// main frame of the Buddy window. Clipboard reads stay denied.
+export function isTrustedClipboardPermission(attempt: PermissionAttempt): boolean {
+  if (attempt.permission !== 'clipboard-sanitized-write' && attempt.permission !== 'clipboard-write') return false;
+  if (!attempt.isMainFrame) return false;
+  return originOf(attempt.origin) === BUDDY_ORIGIN;
+}
+
+export function isTrustedPermission(attempt: PermissionAttempt): boolean {
+  return isTrustedAudioPermission(attempt) || isTrustedClipboardPermission(attempt);
+}
+
 export function isTrustedNavigation(url: string): boolean {
   return originOf(url) === BUDDY_ORIGIN;
 }

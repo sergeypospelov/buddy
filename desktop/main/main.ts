@@ -1,17 +1,18 @@
 import { app, BrowserWindow, session } from 'electron';
 import type { MediaAccessPermissionRequest } from 'electron';
 
-import { BUDDY_ORIGIN, isTrustedAudioPermission, isTrustedNavigation } from './permission-policy';
+import { uniqueDownloadPath } from './download-policy';
+import { BUDDY_ORIGIN, isTrustedNavigation, isTrustedPermission } from './permission-policy';
 
-// Microphone access is granted only when both Electron permission paths agree:
-// the synchronous check and the asynchronous request.
+// Permissions are granted only when both Electron paths agree: the
+// synchronous check and the asynchronous request.
 function applyPermissionPolicy(): void {
   const buddySession = session.defaultSession;
 
   buddySession.setPermissionRequestHandler((_contents, permission, callback, details) => {
     const mediaTypes = (details as MediaAccessPermissionRequest).mediaTypes ?? [];
     callback(
-      isTrustedAudioPermission({
+      isTrustedPermission({
         permission,
         origin: details.requestingUrl,
         isMainFrame: details.isMainFrame,
@@ -21,7 +22,7 @@ function applyPermissionPolicy(): void {
   });
 
   buddySession.setPermissionCheckHandler((_contents, permission, requestingOrigin, details) => {
-    return isTrustedAudioPermission({
+    return isTrustedPermission({
       permission,
       origin: details.requestingUrl ?? requestingOrigin,
       isMainFrame: details.isMainFrame,
@@ -66,6 +67,16 @@ function createWindow(): void {
 }
 
 app.whenReady().then(() => {
+  // A blob download from the Buddy page goes straight to the user's Downloads
+  // folder. Without an explicit save path Chromium leaves a temporary file
+  // behind and waits for a native dialog.
+  session.defaultSession.on('will-download', (_event, item) => {
+    if (!isTrustedNavigation(item.getURL())) {
+      item.cancel();
+      return;
+    }
+    item.setSavePath(uniqueDownloadPath(app.getPath('downloads'), item.getFilename()));
+  });
   applyPermissionPolicy();
   createWindow();
 

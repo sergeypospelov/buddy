@@ -1,5 +1,5 @@
 {
   "name": "buddy",
   "private": true,
-  "scripts": { "start": "sh scripts/start.sh" }
+  "scripts": { "start": "sh scripts/start.sh", "check": "sh scripts/check.sh", "demo": "sh scripts/e2e-demo.sh" }
 }

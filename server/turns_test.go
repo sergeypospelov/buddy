@@ -16,9 +16,11 @@ import (
 type fakeAI struct {
 	audio             []byte
 	history           []DialogueMessage
+	options           ReplyOptions
 	transcript, reply string
 	calls             []string
 	err               error
+	replyErr          error
 }
 
 func (f *fakeAI) Transcribe(_ context.Context, audio []byte) (string, error) {
@@ -26,9 +28,13 @@ func (f *fakeAI) Transcribe(_ context.Context, audio []byte) (string, error) {
 	f.audio = append([]byte(nil), audio...)
 	return f.transcript, f.err
 }
-func (f *fakeAI) Reply(_ context.Context, history []DialogueMessage, transcript string) (string, error) {
+func (f *fakeAI) Reply(_ context.Context, history []DialogueMessage, transcript string, options ReplyOptions) (string, error) {
 	f.calls = append(f.calls, "reply")
 	f.history = append([]DialogueMessage(nil), history...)
+	f.options = options
+	if f.replyErr != nil {
+		return "", f.replyErr
+	}
 	if f.err != nil {
 		return "", f.err
 	}
@@ -40,6 +46,11 @@ func (f *fakeAI) Reply(_ context.Context, history []DialogueMessage, transcript 
 
 func turnRequest(t *testing.T, audio []byte, history string, contentType string) *http.Request {
 	t.Helper()
+	return turnRequestWithFields(t, audio, history, contentType, nil)
+}
+
+func turnRequestWithFields(t *testing.T, audio []byte, history, contentType string, fields map[string]string) *http.Request {
+	t.Helper()
 	var body bytes.Buffer
 	mw := multipart.NewWriter(&body)
 	part, err := mw.CreatePart(textHeader("audio", "turn.webm", "audio/webm"))
@@ -48,6 +59,9 @@ func turnRequest(t *testing.T, audio []byte, history string, contentType string)
 	}
 	part.Write(audio)
 	mw.WriteField("history", history)
+	for name, value := range fields {
+		mw.WriteField(name, value)
+	}
 	mw.Close()
 	req := httptest.NewRequest(http.MethodPost, "/v1/turns", &body)
 	req.Header.Set("Content-Type", contentType+"; boundary="+mw.Boundary())
@@ -71,6 +85,77 @@ func TestTurnSuccessIsolationAndOrder(t *testing.T) {
 	}
 	if string(fake.audio) != "current-audio" || len(fake.history) != 2 || fake.calls[0] != "transcribe" || fake.calls[1] != "reply" {
 		t.Fatalf("fake=%+v", fake)
+	}
+}
+
+func TestTurnKeepsTranscriptWhenReplyFails(t *testing.T) {
+	fake := &fakeAI{transcript: "final words", reply: "never", replyErr: context.DeadlineExceeded}
+	req := turnRequest(t, []byte("current-audio"), `[]`, "multipart/form-data")
+	rr := httptest.NewRecorder()
+	newTurnHandler(fake).ServeHTTP(rr, req)
+	if rr.Code != http.StatusGatewayTimeout {
+		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	var got struct {
+		Code       string `json:"code"`
+		Transcript string `json:"transcript"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Code != "timeout" || got.Transcript != "final words" {
+		t.Fatalf("error body=%+v", got)
+	}
+}
+
+func TestTurnPassesConversationOptions(t *testing.T) {
+	fake := &fakeAI{transcript: "hello", reply: "Hi there"}
+	req := turnRequestWithFields(t, []byte("current-audio"), `[]`, "multipart/form-data", map[string]string{
+		"partner": "barista",
+		"level":   "complex",
+		"opener":  "Would you like a coffee?",
+	})
+	rr := httptest.NewRecorder()
+	newTurnHandler(fake).ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	want := ReplyOptions{Partner: "barista", Level: "complex", Opener: "Would you like a coffee?"}
+	if fake.options != want {
+		t.Fatalf("options = %+v, want %+v", fake.options, want)
+	}
+}
+
+func TestTurnDefaultsConversationOptions(t *testing.T) {
+	fake := &fakeAI{transcript: "hello", reply: "Hi there"}
+	req := turnRequest(t, []byte("current-audio"), `[]`, "multipart/form-data")
+	rr := httptest.NewRecorder()
+	newTurnHandler(fake).ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	want := ReplyOptions{Partner: "buddy", Level: "simple"}
+	if fake.options != want {
+		t.Fatalf("options = %+v, want %+v", fake.options, want)
+	}
+}
+
+func TestTurnRejectsInvalidConversationOptionsBeforeAI(t *testing.T) {
+	for _, fields := range []map[string]string{
+		{"partner": "nobody"},
+		{"level": "fluent"},
+		{"opener": strings.Repeat("x", maxOpenerText+1)},
+	} {
+		fake := &fakeAI{transcript: "hello", reply: "Hi there"}
+		req := turnRequestWithFields(t, []byte("current-audio"), `[]`, "multipart/form-data", fields)
+		rr := httptest.NewRecorder()
+		newTurnHandler(fake).ServeHTTP(rr, req)
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("fields=%v status=%d", fields, rr.Code)
+		}
+		if len(fake.calls) != 0 {
+			t.Fatalf("fields=%v calls=%v", fields, fake.calls)
+		}
 	}
 }
 

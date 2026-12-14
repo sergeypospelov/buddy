@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Mr. Clark">
+  <defs>
+    <linearGradient id="clark-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#dce8e4"/>
+      <stop offset="1" stop-color="#b9d0c8"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="28" fill="url(#clark-bg)"/>
+  <path d="M18 128c3-26 20-39 46-39s43 13 46 39z" fill="#38505f"/>
+  <path d="M47 89h34v14a17 17 0 0 1-34 0z" fill="#e0b092"/>
+  <path d="M49 82h30v13c-5 5-10 7-15 7s-10-2-15-7z" fill="#f0c4a6"/>
+  <path d="M36 56c0-21 12-32 28-32s28 11 28 32c0 15-5 25-13 32-5 4-10 6-15 6s-10-2-15-6c-8-7-13-17-13-32z" fill="#d8d3ca"/>
+  <path d="M43 56c0-15 9-24 21-24s21 9 21 24-9 26-21 26-21-11-21-26z" fill="#f0c4a6"/>
+  <path d="M42 52c1-14 9-22 22-22 12 0 20 8 22 22-7-5-14-7-22-7s-15 2-22 7z" fill="#d8d3ca"/>
+  <path d="M42 54c1-10 8-16 22-16s21 6 22 16c-5-3-9-4-13-4l-3 6-6-6c-6 2-12 3-22 4z" fill="#a9a49b"/>
+  <circle cx="55" cy="59" r="2.8" fill="#2f2b26"/>
+  <circle cx="73" cy="59" r="2.8" fill="#2f2b26"/>
+  <path d="M59 71c3 3 7 3 10 0" fill="none" stroke="#a35d51" stroke-width="3" stroke-linecap="round"/>
+  <g fill="none" stroke="#3e4f55" stroke-width="2.5">
+    <rect x="46" y="52" width="16" height="12" rx="5"/>
+    <rect x="66" y="52" width="16" height="12" rx="5"/>
+    <path d="M62 57h4M46 56l-6-3M82 56l6-3"/>
+  </g>
+  <path d="M54 44c4-2 8-2 11 0M67 44c3-2 6-1 9 1" fill="none" stroke="#8f8a81" stroke-width="2.5" stroke-linecap="round"/>
+  <path d="M54 106l10 14 10-14" fill="#f4efe5"/>
+  <path d="M60 106h16l4 22H56z" fill="#7d3f3a"/>
+  <path d="M64 106l-4 9h8z" fill="#a35d51"/>
+</svg>
