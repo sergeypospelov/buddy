@@ -390,6 +390,67 @@ test("[SD-008] offers a new recording for an empty transcript", async () => {
   }
 });
 
+test("[CM-001][CM-002][CM-003] copies only the selected message to the clipboard", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
+  let server: ChildProcess | undefined;
+  let app: ElectronApplication | undefined;
+  try {
+    server = await startGo(scratch);
+    app = await launchBuddy(join(scratch, "electron-profile"));
+    const page = await app.firstWindow();
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+    await page.locator(".conversation").click();
+    const response = page.waitForResponse((value) => value.url().endsWith("/v1/turns") && value.status() === 200);
+    await page.keyboard.down("Space");
+    await expect(page.getByRole("button", { name: "Остановить и отправить" })).toBeVisible();
+    await page.keyboard.up("Space");
+    await response;
+
+    const messages = page.locator(".message");
+    for (const [index, expected] of [[0, "I like to practice English"], [1, "That sounds great!"]] as const) {
+      await messages.nth(index).getByRole("button", { name: "Скопировать реплику" }).click();
+      await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(expected);
+      expect(expected).not.toContain(index === 0 ? "Вы" : "Buddy");
+      const neighbor = index === 0 ? "That sounds great!" : "I like to practice English";
+      expect(await page.evaluate(() => navigator.clipboard.readText())).not.toContain(neighbor);
+    }
+  } finally {
+    await closeBuddy(app, "CM-001-CM-002-CM-003");
+    await stopProcess(server);
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+test("Clipboard API failure does not interrupt the conversation or voice recording", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
+  let server: ChildProcess | undefined;
+  let app: ElectronApplication | undefined;
+  try {
+    server = await startGo(scratch);
+    app = await launchBuddy(join(scratch, "electron-profile"));
+    const page = await app.firstWindow();
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async () => { throw new Error("denied"); } } });
+    });
+    await page.reload();
+    await page.locator(".conversation").click();
+    const response = page.waitForResponse((value) => value.url().endsWith("/v1/turns") && value.status() === 200);
+    await page.keyboard.down("Space");
+    await page.keyboard.up("Space");
+    await response;
+    await page.locator(".message").first().getByRole("button", { name: "Скопировать реплику" }).click();
+    await expect(page.getByRole("status")).toHaveText("Не удалось скопировать реплику.");
+    await expect(page.locator(".message")).toHaveCount(2);
+    await page.getByRole("button", { name: "Записать" }).click();
+    await expect(page.getByRole("button", { name: "Остановить и отправить" })).toBeVisible();
+    await expect(page.getByText("Говорите по-английски.")).toBeVisible();
+  } finally {
+    await closeBuddy(app, "CM-CLIPBOARD-ERROR");
+    await stopProcess(server);
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
 test("denial and early keyup leave recording inactive", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
   let server: ChildProcess | undefined;

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { checkCoverage, resolveSpec } from './spec-coverage.mjs';
+import { activeSpecs, checkCoverage, resolveSpec } from './spec-coverage.mjs';
 
 test('selects the active delta before archive and the main spec afterwards', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'buddy-spec-'));
@@ -23,6 +23,19 @@ test('selects the active delta before archive and the main spec afterwards', asy
   assert.equal(await resolveSpec(root), main);
   await writeFile(delta, '');
   await assert.rejects(resolveSpec(root), /Multiple specs/);
+});
+
+test('loads main and active delta specs while excluding archived changes', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'buddy-spec-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const main = join(root, 'openspec/specs/spoken-dialogue/spec.md');
+  const delta = join(root, 'openspec/changes/copy-message/specs/spoken-dialogue/spec.md');
+  const archive = join(root, 'openspec/changes/archive/2026-01-01-old/specs/spoken-dialogue/spec.md');
+  for (const [path, content] of [[main, '[SD-001]'], [delta, '[CM-001]'], [archive, '[OLD-001]']]) {
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, content);
+  }
+  assert.deepEqual(await activeSpecs(root), [main, delta].sort());
 });
 
 test('accepts complete scenario coverage', () => {

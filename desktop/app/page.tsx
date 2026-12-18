@@ -13,6 +13,7 @@ export default function Home() {
   const [status, setStatus] = useState<Status>('ready');
   const [notice, setNotice] = useState('Перед первой отправкой запись и текст диалога будут переданы в Groq для обработки.');
   const [failedTurn, setFailedTurn] = useState<FailedTurn | null>(null);
+  const [copyNotice, setCopyNotice] = useState('');
   const recorder = useRef<MediaRecorder | null>(null);
   const chunks = useRef<Blob[]>([]);
   const spaceHeld = useRef(false);
@@ -148,6 +149,16 @@ export default function Home() {
 
   const historyFull = messages.length >= maxHistoryMessages;
 
+  const copyMessage = async (text: string) => {
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable');
+      await navigator.clipboard.writeText(text);
+      setCopyNotice('Реплика скопирована.');
+    } catch {
+      setCopyNotice('Не удалось скопировать реплику.');
+    }
+  };
+
   return <main className="shell">
     <header>
       <h1 className="brand" aria-label="buddy" lang="en">
@@ -157,9 +168,9 @@ export default function Home() {
       {historyFull && <button onClick={startNewConversation}>Новый разговор</button>}
     </header>
     <section className="conversation" aria-live="polite">
-      {messages.length === 0 ? <p className="empty">Чтобы начать, скажите что-нибудь по-английски.</p> : messages.map((message, index) => <article className={`message ${message.role}`} key={`${message.role}-${index}`}><div className="label">{message.role === 'user' ? 'Вы' : 'Buddy'}</div><p lang="en">{message.text}</p></article>)}
+      {messages.length === 0 ? <p className="empty">Чтобы начать, скажите что-нибудь по-английски.</p> : messages.map((message, index) => <article className={`message ${message.role}`} key={`${message.role}-${index}`}><div className="label">{message.role === 'user' ? 'Вы' : 'Buddy'}</div><p lang="en">{message.text}</p><button className="copy-message" onClick={() => void copyMessage(message.text)} aria-label="Скопировать реплику">Копировать</button></article>)}
       {status === 'waiting' && <p className="waiting">Ждём ответ Buddy…</p>}
     </section>
-    <footer><button className={status === 'recording' ? 'recording' : ''} onClick={() => status === 'recording' ? stopRecording() : void startRecording()} disabled={status === 'waiting' || historyFull}>{status === 'recording' ? 'Остановить и отправить' : 'Записать'}</button>{failedTurn?.retryable && <button onClick={() => void sendTurn(failedTurn.audio, failedTurn.history)} disabled={status === 'waiting'}>Повторить</button>}{failedTurn && !failedTurn.retryable && <button onClick={() => setFailedTurn(null)} disabled={status === 'waiting'}>Записать заново</button>}<span>{status === 'recording' ? 'Говорите по-английски.' : 'Зажмите пробел, чтобы говорить. Отпустите, чтобы остановить запись.'}</span>{notice && <small>{notice}</small>}</footer>
+    <footer><button className={status === 'recording' ? 'recording' : ''} onClick={() => status === 'recording' ? stopRecording() : void startRecording()} disabled={status === 'waiting' || historyFull}>{status === 'recording' ? 'Остановить и отправить' : 'Записать'}</button>{failedTurn?.retryable && <button onClick={() => void sendTurn(failedTurn.audio, failedTurn.history)} disabled={status === 'waiting'}>Повторить</button>}{failedTurn && !failedTurn.retryable && <button onClick={() => setFailedTurn(null)} disabled={status === 'waiting'}>Записать заново</button>}<span>{status === 'recording' ? 'Говорите по-английски.' : 'Зажмите пробел, чтобы говорить. Отпустите, чтобы остановить запись.'}</span>{notice && <small>{notice}</small>}{copyNotice && <small role="status">{copyNotice}</small>}</footer>
   </main>;
 }

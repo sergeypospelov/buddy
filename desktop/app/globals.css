@@ -11,6 +11,8 @@ header { flex-wrap: wrap; }
 .message { max-width: 720px; margin: 0 auto 28px; }
 .label { color: #3e5b4b; font-size: 13px; font-weight: 700; margin-bottom: 7px; }
 .message p { margin: 0; font-size: 19px; line-height: 1.5; }
+.copy-message { margin-top: 10px; padding: 7px 12px; font-size: 13px; }
+.copy-message:focus-visible { outline: 3px solid #d27b38; outline-offset: 3px; }
 .message.buddy { padding-left: 28px; }
 footer { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; border-top: 1px solid #dedbd2; padding-top: 20px; }
 button { border: 0; border-radius: 10px; padding: 13px 25px; background: #3e5b4b; color: white; font: inherit; font-weight: 650; cursor: pointer; }
