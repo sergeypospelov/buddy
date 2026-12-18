@@ -159,6 +159,27 @@ export default function Home() {
     }
   };
 
+  const exportConversation = () => {
+    let objectUrl: string | null = null;
+    try {
+      const markdown = [
+        '# Разговор с Buddy',
+        ...messages.map((message) => `## ${message.role === 'user' ? 'Вы' : 'Buddy'}\n\n${message.text}`),
+      ].join('\n\n');
+      const file = new Blob([`${markdown}\n`], { type: 'text/markdown;charset=utf-8' });
+      objectUrl = URL.createObjectURL(file);
+      const link = document.createElement('a');
+      link.href = objectUrl;
+      link.download = 'buddy-conversation.md';
+      link.click();
+      setNotice('Разговор экспортирован.');
+    } catch {
+      setNotice('Не удалось экспортировать разговор. Попробуйте ещё раз.');
+    } finally {
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    }
+  };
+
   return <main className="shell">
     <header>
       <h1 className="brand" aria-label="buddy" lang="en">
@@ -166,6 +187,7 @@ export default function Home() {
         <img src="/brand/buddy.svg" width="116" height="40" alt="" />
       </h1>
       {historyFull && <button onClick={startNewConversation}>Новый разговор</button>}
+      <button onClick={exportConversation}>Экспортировать разговор</button>
     </header>
     <section className="conversation" aria-live="polite">
       {messages.length === 0 ? <p className="empty">Чтобы начать, скажите что-нибудь по-английски.</p> : messages.map((message, index) => <article className={`message ${message.role}`} key={`${message.role}-${index}`}><div className="label">{message.role === 'user' ? 'Вы' : 'Buddy'}</div><p lang="en">{message.text}</p><button className="copy-message" onClick={() => void copyMessage(message.text)} aria-label="Скопировать реплику">Копировать</button></article>)}

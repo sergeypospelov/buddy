@@ -5,7 +5,7 @@ import {
   type ElectronApplication,
   type Page,
 } from "@playwright/test";
-import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { createConnection } from "node:net";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -86,11 +86,8 @@ async function stopProcess(child: ChildProcess | undefined): Promise<void> {
 async function startGo(scratch: string): Promise<ChildProcess> {
   if (!(await portIsFree()))
     throw new Error("127.0.0.1:8080 is already in use");
-  const binary = join(scratch, "buddy-server");
-  execFileSync("go", ["build", "-tags", "e2e", "-o", binary, "."], {
-    cwd: join(root, "server"),
-    stdio: "pipe",
-  });
+  const binary = process.env.BUDDY_E2E_SERVER;
+  if (!binary) throw new Error("BUDDY_E2E_SERVER must point to a prebuilt Go test server");
   const child = spawn(binary, ["-web", webDir], {
     cwd: root,
     stdio: ["ignore", "pipe", "pipe"],
@@ -106,6 +103,8 @@ async function startGo(scratch: string): Promise<ChildProcess> {
 }
 
 async function launchBuddy(userDataDir: string): Promise<ElectronApplication> {
+  const electronEnv = { ...process.env };
+  delete electronEnv.ELECTRON_RUN_AS_NODE;
   const app = await electron.launch({
     executablePath: electronExecutable(),
     slowMo: demoSlowMo,
@@ -117,7 +116,7 @@ async function launchBuddy(userDataDir: string): Promise<ElectronApplication> {
       `--use-file-for-fake-audio-capture=${wav}`,
       `--user-data-dir=${userDataDir}`,
     ],
-    env: { ...process.env, ELECTRON_ENABLE_LOGGING: "0" },
+    env: { ...electronEnv, ELECTRON_ENABLE_LOGGING: "0" },
     ...(videoDir
       ? { recordVideo: { dir: videoDir, size: { width: 1280, height: 720 } } }
       : {}),
@@ -446,6 +445,28 @@ test("Clipboard API failure does not interrupt the conversation or voice recordi
     await expect(page.getByText("Говорите по-английски.")).toBeVisible();
   } finally {
     await closeBuddy(app, "CM-CLIPBOARD-ERROR");
+    await stopProcess(server);
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+test("export failure is reported without disabling conversation controls", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
+  let server: ChildProcess | undefined;
+  let app: ElectronApplication | undefined;
+  try {
+    server = await startGo(scratch);
+    app = await launchBuddy(join(scratch, "electron-profile"));
+    const page = await app.firstWindow();
+    await page.addInitScript(() => {
+      URL.createObjectURL = () => { throw new Error("download unavailable"); };
+    });
+    await page.reload();
+    await page.getByRole("button", { name: "Экспортировать разговор" }).click();
+    await expect(page.getByText("Не удалось экспортировать разговор. Попробуйте ещё раз.")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Записать" })).toBeEnabled();
+  } finally {
+    await closeBuddy(app, "EC-EXPORT-ERROR");
     await stopProcess(server);
     await rm(scratch, { recursive: true, force: true });
   }
