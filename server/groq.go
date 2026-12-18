@@ -149,11 +149,28 @@ func (g *Groq) Transcribe(ctx context.Context, audio []byte) (string, error) {
 }
 
 func (g *Groq) Reply(ctx context.Context, history []DialogueMessage, transcript string) (string, error) {
+	return g.ReplyWithComplexity(ctx, history, transcript, "simple")
+}
+
+func (g *Groq) ReplyWithComplexity(ctx context.Context, history []DialogueMessage, transcript string, complexity string) (string, error) {
+	return g.ReplyWithPersona(ctx, history, transcript, complexity, "buddy")
+}
+
+func (g *Groq) ReplyWithPersona(ctx context.Context, history []DialogueMessage, transcript string, complexity string, persona string) (string, error) {
 	type chatMessage struct {
 		Role    string `json:"role"`
 		Content string `json:"content"`
 	}
-	messages := []chatMessage{{Role: "system", Content: "You are a friendly conversational English practice partner. Continue the conversation naturally in English. Do not correct or explain the user's English; reply briefly with a conversational question or comment."}}
+	systemPrompt := "You are a friendly conversational English practice partner. Continue the conversation naturally in English. Do not correct or explain the user's English; reply briefly with everyday vocabulary and a short conversational question or comment."
+	if persona == "barista" {
+		systemPrompt = "You are a friendly English barista. In responses about ordering coffee, take the user's order naturally and ask concise follow-up questions about drink size, flavor, or extras."
+	} else if persona == "teacher" {
+		systemPrompt = "You are a friendly English teacher. In practice conversations, offer a short useful phrase for the user to repeat and ask them to use it naturally. Do not lecture or turn the conversation into a long correction."
+	}
+	if complexity == "advanced" {
+		systemPrompt = "You are a friendly conversational English practice partner. Continue the conversation naturally in English. Do not correct or explain the user's English; use varied vocabulary and moderately more complex phrasing with a conversational question or comment."
+	}
+	messages := []chatMessage{{Role: "system", Content: systemPrompt}}
 	for _, message := range history {
 		role := message.Role
 		if role == "buddy" {

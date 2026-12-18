@@ -59,3 +59,13 @@ BUDDY_E2E_DEMO=1 BUDDY_E2E_VIDEO_DIR="$PWD/test-results/video" \
 ```
 
 Xvfb даёт Electron виртуальный экран. Playwright сам выполняет сценарии с небольшим замедлением (`slowMo: 150` мс) и записывает окно в `e2e/test-results/video/e2e-SD-*.webm`. Физический микрофон и ключ Groq не нужны. Для pull request это делает [GitHub Actions](.github/workflows/pr.yml).
+
+## Удалённый HTTPS-бэкенд
+
+Для Electron можно не запускать локальный Go-сервис. Опубликуйте сервис через `render.yaml` или другой HTTPS-хост с Dockerfile и задайте публичный адрес перед запуском Electron:
+
+```sh
+BUDDY_BACKEND_URL=https://buddy.example.com npm --prefix desktop start
+```
+
+Ключ `GROQ_API_KEY` хранится только в переменных окружения бэкенда. Он не попадает в сборку Electron или в запросы клиента. Браузерная версия открывается по той же HTTPS-ссылке и использует микрофон через разрешение браузера.

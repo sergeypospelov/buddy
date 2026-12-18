@@ -49,13 +49,21 @@ func newMux(webDir string) http.Handler {
 	if ai == nil {
 		ai = e2eAI()
 	}
-	return newMuxWithAI(webDir, ai)
+	state := newAppState()
+	mux := newMuxWithAIAndState(webDir, ai, state)
+	registerStateRoutes(mux, state)
+	return mux
 }
 
 func newMuxWithAI(webDir string, ai TurnAI) http.Handler {
+	return newMuxWithAIAndState(webDir, ai, nil)
+}
+
+func newMuxWithAIAndState(webDir string, ai TurnAI, state *AppState) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", handleHealth)
-	mux.Handle("/v1/turns", methodHandler(http.MethodPost, newTurnHandler(ai)))
+	mux.Handle("/v1/turns", methodHandler(http.MethodPost, newTurnHandlerWithState(ai, state)))
+	mux.Handle("/v1/preview", methodHandler(http.MethodPost, newPreviewHandler(ai)))
 	mux.Handle("/", http.FileServerFS(os.DirFS(webDir)))
 	return mux
 }

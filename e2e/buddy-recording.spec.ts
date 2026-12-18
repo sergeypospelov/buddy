@@ -7,7 +7,7 @@ import {
 } from "@playwright/test";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { createConnection } from "node:net";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -109,6 +109,7 @@ async function launchBuddy(userDataDir: string): Promise<ElectronApplication> {
   const app = await electron.launch({
     executablePath: electronExecutable(),
     slowMo: demoSlowMo,
+    acceptDownloads: true,
     args: [
       join(root, "desktop"),
       "--enable-sandbox",
@@ -131,7 +132,269 @@ async function launchBuddy(userDataDir: string): Promise<ElectronApplication> {
   return app;
 }
 
-test("[SD-001][SD-002][SD-005] sends one voice turn after Space keyup through Go", async () => {
+test("[FUTURE-026][FUTURE-027][FUTURE-028] adds word markers and falls back to the full recording", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-word-markers-"));
+  let server: ChildProcess | undefined;
+  let app: ElectronApplication | undefined;
+  try {
+    server = await startGo(scratch);
+    app = await launchBuddy(join(scratch, "electron-profile"));
+    const page = await app.firstWindow();
+
+    const response = page.waitForResponse(
+      (value) => value.url().endsWith("/v1/turns") && value.status() === 200,
+    );
+    await page.getByRole("button", { name: "Записать" }).click();
+    await expect(page.getByRole("button", { name: "Остановить и отправить" })).toBeVisible();
+    await page.getByRole("button", { name: "Остановить и отправить" }).click();
+    await response;
+
+    await expect(page.locator(".word-marker")).toHaveCount(5);
+    await expect(page.getByRole("button", { name: /practice/ }).first()).toBeVisible();
+    await page.locator(".word-marker").first().click();
+    await expect(
+      page.getByText(/Границы слова .* ненадёжны|Границы слова.*ненадёжны/),
+    ).toBeVisible();
+  } finally {
+    await closeBuddy(app, "FUTURE-026-FUTURE-027-FUTURE-028");
+    await stopProcess(server);
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+test("[FUTURE-020][FUTURE-021][FUTURE-022][FUTURE-023][FUTURE-024][FUTURE-025] speaks a Buddy reply, syncs and restarts the mouth, and interrupts for recording", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-speech-"));
+  let server: ChildProcess | undefined;
+  let app: ElectronApplication | undefined;
+  try {
+    server = await startGo(scratch);
+    app = await launchBuddy(join(scratch, "electron-profile"));
+    const page = await app.firstWindow();
+    await page.addInitScript(() => {
+      class MockUtterance {
+        text: string;
+        lang = "";
+        voice: SpeechSynthesisVoice | null = null;
+        onboundary: ((event: { name: string }) => void) | null = null;
+        onstart: (() => void) | null = null;
+        onpause: (() => void) | null = null;
+        onresume: (() => void) | null = null;
+        onend: (() => void) | null = null;
+        onerror: (() => void) | null = null;
+        constructor(text: string) {
+          this.text = text;
+        }
+      }
+      const speechState = {
+        texts: [] as string[],
+        cancelCount: 0,
+      };
+      Object.defineProperty(window, "__e2eSpeech", { value: speechState });
+      Object.defineProperty(window, "SpeechSynthesisUtterance", {
+        value: MockUtterance,
+        configurable: true,
+      });
+      Object.defineProperty(window, "speechSynthesis", {
+        value: {
+          cancel: () => speechState.cancelCount++,
+          getVoices: () => [{ lang: "en-US" }],
+          speak: (utterance: MockUtterance) => {
+            speechState.texts.push(utterance.text);
+            utterance.onstart?.();
+            utterance.onboundary?.({ name: "word" });
+          },
+        },
+        configurable: true,
+      });
+    });
+    await page.reload();
+
+    const response = page.waitForResponse(
+      (value) => value.url().endsWith("/v1/turns") && value.status() === 200,
+    );
+    await page.getByRole("button", { name: "Записать" }).click();
+    await expect(page.getByRole("button", { name: "Остановить и отправить" })).toBeVisible();
+    await page.getByRole("button", { name: "Остановить и отправить" }).click();
+    await response;
+    await expect(page.getByText("That sounds great!", { exact: true })).toBeVisible();
+
+    await page.getByRole("button", { name: "Озвучить ответ Buddy" }).click();
+    expect(await page.evaluate(() =>
+      (window as unknown as { __e2eSpeech: { texts: string[] } }).__e2eSpeech.texts,
+    )).toEqual(["That sounds great!"]);
+    await expect(
+      page.getByRole("img", { name: /Аватар.*рот открыт/ }),
+    ).toBeVisible();
+
+    await page.getByRole("button", { name: "Остановить озвучивание ответа" }).click();
+    await expect(
+      page.getByRole("img", { name: /Аватар.*рот закрыт/ }),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "Озвучить ответ Buddy" }).click();
+    expect(await page.evaluate(() =>
+      (window as unknown as { __e2eSpeech: { texts: string[] } }).__e2eSpeech.texts,
+    )).toEqual(["That sounds great!", "That sounds great!"]);
+
+    await page.getByRole("button", { name: "Записать" }).click();
+    await expect(page.getByRole("button", { name: "Остановить и отправить" })).toBeVisible();
+    const cancelCount = await page.evaluate(() =>
+      (window as unknown as { __e2eSpeech: { cancelCount: number } }).__e2eSpeech.cancelCount,
+    );
+    expect(cancelCount).toBeGreaterThan(0);
+  } finally {
+    await closeBuddy(app, "FUTURE-020-FUTURE-021-FUTURE-022");
+    await stopProcess(server);
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+test("[FUTURE-017][FUTURE-018][FUTURE-019] selects persona and renders its prompt role", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-persona-"));
+  let server: ChildProcess | undefined;
+  let app: ElectronApplication | undefined;
+  try {
+    server = await startGo(scratch);
+    app = await launchBuddy(join(scratch, "electron-profile"));
+    const page = await app.firstWindow();
+
+    await expect(page.getByRole("button", { name: /Бариста Майя/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: /Преподаватель Том/ })).toBeVisible();
+
+    await page.getByRole("button", { name: /Бариста Майя/ }).click();
+    await expect(page.getByText("Бариста Майя", { exact: true }).first()).toBeVisible();
+
+    const response = page.waitForResponse(
+      (value) => value.url().endsWith("/v1/turns") && value.status() === 200,
+    );
+    await page.getByRole("button", { name: "Записать" }).click();
+    await expect(page.getByRole("button", { name: "Остановить и отправить" })).toBeVisible();
+    await page.getByRole("button", { name: "Остановить и отправить" }).click();
+    await response;
+    await expect(
+      page.getByText("Certainly! What size coffee would you like?", { exact: true }),
+    ).toBeVisible();
+  } finally {
+    await closeBuddy(app, "FUTURE-017-FUTURE-018-FUTURE-019");
+    await stopProcess(server);
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+test("[FUTURE-014][FUTURE-015][FUTURE-016] shows one live draft and finalizes it once", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-draft-"));
+  let server: ChildProcess | undefined;
+  let app: ElectronApplication | undefined;
+  try {
+    server = await startGo(scratch);
+    app = await launchBuddy(join(scratch, "electron-profile"));
+    const page = await app.firstWindow();
+    await page.locator(".conversation").click();
+
+    await page.keyboard.down("Space");
+    await expect(
+      page.getByRole("button", { name: "Остановить и отправить" }),
+    ).toBeVisible();
+    await expect(page.locator(".message.draft")).toBeVisible({ timeout: 8000 });
+    await expect(page.locator(".message.draft")).toHaveCount(1);
+
+    const previewCount = await page.evaluate(() =>
+      performance.getEntriesByType("resource").filter((entry) =>
+        entry.name.endsWith("/v1/preview"),
+      ).length,
+    );
+    expect(previewCount).toBeGreaterThan(0);
+
+    const finalResponse = page.waitForResponse(
+      (response) => response.url().endsWith("/v1/turns") && response.status() === 200,
+    );
+    await page.keyboard.up("Space");
+    await finalResponse;
+    await expect(page.locator(".message.draft")).toHaveCount(0);
+    await expect(page.getByText("I like to practice English", { exact: true })).toHaveCount(1);
+    await expect(page.getByText("That sounds great!", { exact: true })).toHaveCount(1);
+  } finally {
+    await closeBuddy(app, "FUTURE-014-FUTURE-015-FUTURE-016");
+    await stopProcess(server);
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+test("[FUTURE-012][FUTURE-013] switches speech complexity without clearing history", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-complexity-"));
+  let server: ChildProcess | undefined;
+  let app: ElectronApplication | undefined;
+  try {
+    server = await startGo(scratch);
+    app = await launchBuddy(join(scratch, "electron-profile"));
+    const page = await app.firstWindow();
+
+    const send = async () => {
+      await page.locator(".conversation").click();
+      await page.keyboard.down("Space");
+      await expect(page.getByRole("button", { name: "Остановить и отправить" })).toBeVisible();
+      await page.keyboard.up("Space");
+    };
+
+    await send();
+    await expect(page.getByText("That sounds great!")).toBeVisible();
+    await expect(page.getByText("Простая")).toBeVisible();
+
+    await page.getByRole("button", { name: "Сложная" }).click();
+    await expect(page.getByRole("button", { name: "Сложная" })).toHaveAttribute("aria-pressed", "true");
+
+    const advancedResponse = page.waitForResponse(
+      (response) => response.url().endsWith("/v1/turns") && response.status() === 200,
+    );
+    await send();
+    const response = await advancedResponse;
+    expect(await response.headerValue("x-e2e-complexity")).toBe("advanced");
+    await expect(
+      page.getByText("This is an engaging subject; could you elaborate with a few more specifics?"),
+    ).toBeVisible();
+    await expect(page.getByText("I like to practice English")).toHaveCount(2);
+    await expect(page.getByText("That sounds great!")).toHaveCount(1);
+  } finally {
+    await closeBuddy(app, "FUTURE-012-FUTURE-013");
+    await stopProcess(server);
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+test("[FUTURE-001][FUTURE-002][FUTURE-003] offers distinct warmup topics without requiring a selection", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-topic-"));
+  let server: ChildProcess | undefined;
+  let app: ElectronApplication | undefined;
+  try {
+    server = await startGo(scratch);
+    app = await launchBuddy(join(scratch, "electron-profile"));
+    const page = await app.firstWindow();
+
+    await page.getByRole("button", { name: "Предложить тему" }).click();
+    const firstTopic = await page.locator(".topic-card p").innerText();
+    expect(firstTopic.length).toBeGreaterThan(0);
+
+    await page.getByRole("button", { name: "Другой вопрос" }).click();
+    const secondTopic = await page.locator(".topic-card p").innerText();
+    expect(secondTopic).not.toBe(firstTopic);
+
+    const response = page.waitForResponse(
+      (value) => value.url().endsWith("/v1/turns") && value.status() === 200,
+    );
+    await page.getByRole("button", { name: "Записать" }).click();
+    await expect(
+      page.getByRole("button", { name: "Остановить и отправить" }),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "Остановить и отправить" }).click();
+    await response;
+    await expect(page.getByText("I like to practice English")).toBeVisible();
+  } finally {
+    await closeBuddy(app, "FUTURE-001-FUTURE-002-FUTURE-003");
+    await stopProcess(server);
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+test("[SD-001][SD-002][SD-005][FUTURE-004][FUTURE-005][FUTURE-006][FUTURE-007] sends, copies, and exports only the open conversation", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
   let server: ChildProcess | undefined;
   let app: ElectronApplication | undefined;
@@ -168,6 +431,30 @@ test("[SD-001][SD-002][SD-005] sends one voice turn after Space keyup through Go
     expect(turns).toEqual(["POST"]);
     await expect(page.getByText("I like to practice English")).toBeVisible();
     await expect(page.getByText("That sounds great!")).toBeVisible();
+
+    await page.getByRole("button", { name: "Скопировать реплику пользователя" }).click();
+    await expect(page.getByText("Текст реплики скопирован.")).toBeVisible();
+    expect(await page.evaluate(() => window.buddyClipboard?.readText())).toBe("I like to practice English");
+
+    await page.getByRole("button", { name: "Скопировать ответ Buddy" }).click();
+    await expect(page.getByText("Текст реплики скопирован.")).toBeVisible();
+    expect(await page.evaluate(() => window.buddyClipboard?.readText())).toBe("That sounds great!");
+
+    const downloadEvent = page.waitForEvent("download");
+    await page.getByRole("button", { name: "Экспорт .md" }).click();
+    const download = await downloadEvent;
+    expect(download.suggestedFilename()).toBe("buddy-conversation.md");
+    const downloadPath = await download.path();
+    expect(downloadPath).not.toBeNull();
+    const exportedMarkdown = await readFile(downloadPath!, "utf8");
+    expect(exportedMarkdown).toContain("## Вы");
+    expect(exportedMarkdown).toContain("I like to practice English");
+    expect(exportedMarkdown).toContain("## Buddy");
+    expect(exportedMarkdown).toContain("That sounds great!");
+    expect(exportedMarkdown.indexOf("I like to practice English")).toBeLessThan(
+      exportedMarkdown.indexOf("That sounds great!"),
+    );
+
     const conversationText = await page.locator(".conversation").innerText();
     expect(conversationText.indexOf("I like to practice English")).toBeLessThan(
       conversationText.indexOf("That sounds great!"),
@@ -385,6 +672,62 @@ test("[SD-008] offers a new recording for an empty transcript", async () => {
   } finally {
     delete process.env.BUDDY_E2E_EMPTY_TRANSCRIPT;
     await closeBuddy(app, "SD-008");
+    await stopProcess(server);
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+test("[FUTURE-008][FUTURE-009][FUTURE-010][FUTURE-011] lists microphones, uses the selection, and resets the live level", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-microphones-"));
+  let server: ChildProcess | undefined;
+  let app: ElectronApplication | undefined;
+  try {
+    server = await startGo(scratch);
+    app = await launchBuddy(join(scratch, "electron-profile"));
+    const page = await app.firstWindow();
+    await page.addInitScript(() => {
+      const originalGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+      (window as unknown as { e2eAudioConstraints: unknown[] }).e2eAudioConstraints = [];
+      Object.defineProperty(navigator, "mediaDevices", {
+        value: {
+          enumerateDevices: async () => [
+            { deviceId: "default", kind: "audioinput", label: "Built-in microphone", groupId: "built-in", toJSON: () => ({}) },
+            { deviceId: "headset", kind: "audioinput", label: "USB headset", groupId: "headset", toJSON: () => ({}) },
+          ],
+          addEventListener: () => undefined,
+          removeEventListener: () => undefined,
+          getUserMedia: async (constraints: MediaStreamConstraints) => {
+            (window as unknown as { e2eAudioConstraints: unknown[] }).e2eAudioConstraints.push(constraints);
+            return originalGetUserMedia({ audio: true, video: false });
+          },
+        },
+      });
+    });
+    await page.reload();
+
+    const microphone = page.getByLabel("Микрофон");
+    await expect(microphone).toBeVisible();
+    await expect(microphone.locator("option")).toHaveCount(2);
+    await expect(microphone).toHaveValue("default");
+    await microphone.selectOption("headset");
+    await expect(microphone).toHaveValue("headset");
+
+    await page.getByRole("button", { name: "Записать" }).click();
+    await expect(
+      page.getByRole("button", { name: "Остановить и отправить" }),
+    ).toBeVisible();
+    await expect(page.getByRole("meter", { name: "Уровень микрофона" })).toBeVisible();
+    await page.getByRole("button", { name: "Остановить и отправить" }).click();
+    await expect(page.getByRole("meter", { name: "Уровень микрофона" })).toHaveCount(0);
+    const constraints = await page.evaluate(() =>
+      (window as unknown as { e2eAudioConstraints: unknown[] }).e2eAudioConstraints,
+    );
+    expect(constraints.at(-1)).toEqual({
+      audio: { deviceId: { exact: "headset" } },
+      video: false,
+    });
+  } finally {
+    await closeBuddy(app, "FUTURE-008-FUTURE-009-FUTURE-010-FUTURE-011");
     await stopProcess(server);
     await rm(scratch, { recursive: true, force: true });
   }

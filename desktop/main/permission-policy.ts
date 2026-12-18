@@ -1,7 +1,7 @@
 // The Buddy window may only capture the microphone from this one origin, in the
 // main frame, and only for audio. Everything else is denied.
 
-export const BUDDY_ORIGIN = 'http://127.0.0.1:8080';
+export const BUDDY_ORIGIN = (process.env.BUDDY_BACKEND_URL || 'http://127.0.0.1:8080').replace(/\/$/, '');
 
 export type PermissionAttempt = {
   /** Electron permission name, e.g. `media`. */

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, session } from 'electron';
+import { app, BrowserWindow, clipboard, ipcMain, session } from 'electron';
 import type { MediaAccessPermissionRequest } from 'electron';
 
 import { BUDDY_ORIGIN, isTrustedAudioPermission, isTrustedNavigation } from './permission-policy';
@@ -52,7 +52,7 @@ function createWindow(): void {
     backgroundColor: '#f6f4ef',
     show: false,
     webPreferences: {
-      // The renderer is a plain web page: no Node.js, no preload bridge.
+      preload: `${app.getAppPath()}/dist/preload.js`,
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -67,6 +67,11 @@ function createWindow(): void {
 
 app.whenReady().then(() => {
   applyPermissionPolicy();
+  ipcMain.handle('buddy:clipboard-write', (_event, text: string) => {
+    if (typeof text !== 'string') throw new TypeError('Clipboard text must be a string');
+    clipboard.writeText(text);
+  });
+  ipcMain.handle('buddy:clipboard-read', () => clipboard.readText());
   createWindow();
 
   app.on('activate', () => {

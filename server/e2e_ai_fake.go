@@ -13,13 +13,14 @@ import (
 )
 
 type e2eFakeAI struct {
-	lastHistory   []DialogueMessage
-	mu            sync.Mutex
-	retryTest     bool
-	attempt       int
-	failedAudio   [sha256.Size]byte
-	failedHistory []DialogueMessage
-	empty         bool
+	lastHistory    []DialogueMessage
+	mu             sync.Mutex
+	retryTest      bool
+	attempt        int
+	failedAudio    [sha256.Size]byte
+	failedHistory  []DialogueMessage
+	empty          bool
+	lastComplexity string
 }
 
 func (ai *e2eFakeAI) Transcribe(_ context.Context, audio []byte) (string, error) {
@@ -45,9 +46,22 @@ func (ai *e2eFakeAI) Transcribe(_ context.Context, audio []byte) (string, error)
 	return "I like to practice English", nil
 }
 
-func (ai *e2eFakeAI) Reply(_ context.Context, history []DialogueMessage, _ string) (string, error) {
+func (ai *e2eFakeAI) Reply(ctx context.Context, history []DialogueMessage, transcript string) (string, error) {
+	return ai.ReplyWithComplexity(ctx, history, transcript, "simple")
+}
+
+func (ai *e2eFakeAI) ReplyWithComplexity(_ context.Context, history []DialogueMessage, _ string, complexity string) (string, error) {
+	return ai.replyWithPersona(history, complexity, "buddy")
+}
+
+func (ai *e2eFakeAI) ReplyWithPersona(_ context.Context, history []DialogueMessage, _ string, complexity string, persona string) (string, error) {
+	return ai.replyWithPersona(history, complexity, persona)
+}
+
+func (ai *e2eFakeAI) replyWithPersona(history []DialogueMessage, complexity string, persona string) (string, error) {
 	ai.mu.Lock()
 	defer ai.mu.Unlock()
+	ai.lastComplexity = complexity
 	if ai.retryTest {
 		switch ai.attempt {
 		case 2:
@@ -60,10 +74,22 @@ func (ai *e2eFakeAI) Reply(_ context.Context, history []DialogueMessage, _ strin
 		}
 	}
 	ai.lastHistory = append([]DialogueMessage(nil), history...)
+	if persona == "barista" {
+		return "Certainly! What size coffee would you like?", nil
+	}
+	if persona == "teacher" {
+		return "Let’s practise it: ‘I would like to order a coffee, please.’", nil
+	}
+	if complexity == "advanced" {
+		return "This is an engaging subject; could you elaborate with a few more specifics?", nil
+	}
 	if len(history) == 2 &&
 		history[0].Role == "user" && history[0].Text == "I like to practice English" &&
 		history[1].Role == "buddy" && history[1].Text == "That sounds great!" {
 		return "I remember your English practice.", nil
+	}
+	if complexity == "advanced" {
+		return "That sounds remarkably engaging!", nil
 	}
 	return "That sounds great!", nil
 }
@@ -73,6 +99,12 @@ func (ai *e2eFakeAI) turnHistory() string {
 	defer ai.mu.Unlock()
 	data, _ := json.Marshal(ai.lastHistory)
 	return string(data)
+}
+
+func (ai *e2eFakeAI) turnComplexity() string {
+	ai.mu.Lock()
+	defer ai.mu.Unlock()
+	return ai.lastComplexity
 }
 
 func e2eAI() TurnAI {
