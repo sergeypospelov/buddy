@@ -128,35 +128,84 @@ func TestTurnGroqTranscriptionOutcome(t *testing.T) {
 }
 
 func TestGroqReplyContract(t *testing.T) {
-	client := testGroq(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/openai/v1/chat/completions" {
-			t.Errorf("path = %q", r.URL.Path)
+	prompts := map[string]string{}
+	for _, persona := range []string{personaBuddy, personaBarista, personaTeacher} {
+		for _, level := range []string{levelSimple, levelComplex} {
+			key := persona + "/" + level
+			t.Run(key, func(t *testing.T) {
+				client := testGroq(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path != "/openai/v1/chat/completions" {
+						t.Errorf("path = %q", r.URL.Path)
+					}
+					var payload struct {
+						Model    string `json:"model"`
+						Messages []struct {
+							Role    string `json:"role"`
+							Content string `json:"content"`
+						} `json:"messages"`
+					}
+					if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+						t.Fatal(err)
+					}
+					if payload.Model != chatModel || len(payload.Messages) != 4 {
+						t.Errorf("payload = %+v", payload)
+					}
+					wantRoles := []string{"system", "user", "assistant", "user"}
+					for i, want := range wantRoles {
+						if payload.Messages[i].Role != want {
+							t.Errorf("role %d = %q", i, payload.Messages[i].Role)
+						}
+					}
+					if payload.Messages[1].Content != "I cook." || payload.Messages[2].Content != "What do you cook?" || payload.Messages[3].Content != "Pasta." {
+						t.Errorf("messages = %+v", payload.Messages)
+					}
+					prompts[key] = payload.Messages[0].Content
+					w.Header().Set("Content-Type", "application/json")
+					io.WriteString(w, `{"choices":[{"message":{"content":"Nice!"}}]}`)
+				}))
+				got, err := client.Reply(context.Background(), []DialogueMessage{{Role: "user", Text: "I cook."}, {Role: "buddy", Text: "What do you cook?"}}, "Pasta.", level, persona)
+				if err != nil || got != "Nice!" {
+					t.Fatalf("Reply = %q, %v", got, err)
+				}
+				lower := strings.ToLower(prompts[key])
+				if !strings.Contains(lower, "do not correct") {
+					t.Fatalf("system prompt = %q", prompts[key])
+				}
+				if level == levelComplex {
+					for _, want := range []string{"varied", "sophisticated", "same topic"} {
+						if !strings.Contains(lower, want) {
+							t.Errorf("complex prompt missing %q: %s", want, lower)
+						}
+					}
+				} else {
+					for _, want := range []string{"short", "everyday", "vocabulary"} {
+						if !strings.Contains(lower, want) {
+							t.Errorf("simple prompt missing %q: %s", want, lower)
+						}
+					}
+				}
+			})
 		}
-		var payload struct {
-			Model    string `json:"model"`
-			Messages []struct {
-				Role    string `json:"role"`
-				Content string `json:"content"`
-			} `json:"messages"`
+	}
+	seen := map[string]string{}
+	for key, prompt := range prompts {
+		if prev, ok := seen[prompt]; ok {
+			t.Errorf("prompts for %s and %s are identical", prev, key)
 		}
-		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-			t.Fatal(err)
-		}
-		if payload.Model != chatModel || len(payload.Messages) != 4 {
-			t.Errorf("payload = %+v", payload)
-		}
-		wantRoles := []string{"system", "user", "assistant", "user"}
-		for i, want := range wantRoles {
-			if payload.Messages[i].Role != want {
-				t.Errorf("role %d = %q", i, payload.Messages[i].Role)
+		seen[prompt] = key
+	}
+	roleKeywords := map[string][]string{
+		personaBuddy:   {"conversation"},
+		personaBarista: {"barista", "coffee", "order"},
+		personaTeacher: {"teacher", "practise", "phrase"},
+	}
+	for persona, keywords := range roleKeywords {
+		lower := strings.ToLower(prompts[persona+"/"+levelSimple])
+		for _, want := range keywords {
+			if !strings.Contains(lower, want) {
+				t.Errorf("%s prompt missing role keyword %q: %s", persona, want, lower)
 			}
 		}
-		w.Header().Set("Content-Type", "application/json")
-		io.WriteString(w, `{"choices":[{"message":{"content":"Nice!"}}]}`)
-	}))
-	got, err := client.Reply(context.Background(), []DialogueMessage{{Role: "user", Text: "I cook."}, {Role: "buddy", Text: "What do you cook?"}}, "Pasta.")
-	if err != nil || got != "Nice!" {
-		t.Fatalf("Reply = %q, %v", got, err)
 	}
 }
 

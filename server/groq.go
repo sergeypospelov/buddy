@@ -148,12 +148,28 @@ func (g *Groq) Transcribe(ctx context.Context, audio []byte) (string, error) {
 	return strings.TrimSpace(*response.Text), nil
 }
 
-func (g *Groq) Reply(ctx context.Context, history []DialogueMessage, transcript string) (string, error) {
+func systemPrompt(persona, level string) string {
+	base := "You are a friendly conversational English practice partner. Continue the conversation naturally in English. Do not correct or explain the user's English."
+	role := "Be a friendly conversation partner who follows the user's topics and keeps the dialogue going naturally."
+	switch persona {
+	case personaBarista:
+		role = "You are playing a café barista in a roleplay: stay in character, take the user's coffee order, and ask about size, milk, or extras."
+	case personaTeacher:
+		role = "You are an English teacher running a short speaking drill: offer to practise a useful phrase together and give a clear model phrase to repeat."
+	}
+	style := "Reply in one or two short sentences using everyday, common vocabulary, and end with a simple conversational question or comment."
+	if level == levelComplex {
+		style = "Use richer, more varied vocabulary and more sophisticated sentence structures while staying on the same topic, and end with an engaging conversational question or comment."
+	}
+	return base + " " + role + " " + style
+}
+
+func (g *Groq) Reply(ctx context.Context, history []DialogueMessage, transcript, level, persona string) (string, error) {
 	type chatMessage struct {
 		Role    string `json:"role"`
 		Content string `json:"content"`
 	}
-	messages := []chatMessage{{Role: "system", Content: "You are a friendly conversational English practice partner. Continue the conversation naturally in English. Do not correct or explain the user's English; reply briefly with a conversational question or comment."}}
+	messages := []chatMessage{{Role: "system", Content: systemPrompt(persona, level)}}
 	for _, message := range history {
 		role := message.Role
 		if role == "buddy" {
