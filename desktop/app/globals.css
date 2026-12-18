@@ -7,18 +7,34 @@ header { display: flex; align-items: center; gap: 12px; border-bottom: 1px solid
 .brand img { display: block; }
 header { flex-wrap: wrap; }
 header button { padding: 10px 15px; }
+.difficulty-control, .microphone-panel label { display: flex; align-items: center; gap: 9px; color: #625f57; font-size: 14px; }
+select { max-width: 240px; border: 1px solid #c9c4b8; border-radius: 8px; padding: 9px 30px 9px 10px; background: #fffefa; color: #24231f; font: inherit; }
+.microphone-panel { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; padding: 14px 0; border-bottom: 1px solid #dedbd2; }
+.microphone-panel small { flex-basis: 100%; color: #716d64; }
+.mic-meter { width: 150px; height: 10px; overflow: hidden; border-radius: 999px; background: #ddd9ce; }
+.mic-meter-fill { height: 100%; border-radius: inherit; background: #548064; transition: width 100ms linear; }
+.mic-meter[data-active="false"] .mic-meter-fill { background: #9c998f; }
 .conversation { flex: 1; padding: 42px 8px; overflow-y: auto; }
 .empty, .waiting { color: #77736a; text-align: center; margin-top: 20vh; }
+.empty-state { display: flex; flex-direction: column; align-items: center; gap: 14px; }
+.empty-state .empty { margin-bottom: 0; }
+.topic-suggestion { width: min(520px, 100%); padding: 18px 22px; border: 1px solid #d5d0c4; border-radius: 14px; background: #fffefa; text-align: center; }
+.topic-suggestion span { color: #77736a; font-size: 13px; }
+.topic-suggestion p { margin: 8px 0 0; font-size: 19px; line-height: 1.45; }
 .message { max-width: 720px; margin: 0 auto 28px; }
 .label { color: #3e5b4b; font-size: 13px; font-weight: 700; margin-bottom: 7px; }
 .message p { margin: 0; font-size: 19px; line-height: 1.5; }
 .copy-message { margin-top: 10px; padding: 7px 12px; font-size: 13px; }
 .copy-message:focus-visible { outline: 3px solid #d27b38; outline-offset: 3px; }
 .message.buddy { padding-left: 28px; }
+.draft-message { max-width: 720px; margin: 0 auto 28px; padding: 14px 18px; border: 1px dashed #9b988e; border-radius: 12px; background: #f0eee7; }
+.draft-message .label { color: #77736a; }
+.draft-message p { margin: 0; color: #5f5c55; font-size: 19px; line-height: 1.5; }
 footer { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; border-top: 1px solid #dedbd2; padding-top: 20px; }
 button { border: 0; border-radius: 10px; padding: 13px 25px; background: #3e5b4b; color: white; font: inherit; font-weight: 650; cursor: pointer; }
 button:disabled { opacity: .55; cursor: default; }
 button.recording { background: #a64b3c; }
+button.cancel-recording { background: #6a665e; }
 footer span { color: #625f57; }
 footer small { width: 100%; color: #716d64; }
 @media (max-width: 560px) { .shell { padding: 20px 18px; } .conversation { padding-inline: 0; } }

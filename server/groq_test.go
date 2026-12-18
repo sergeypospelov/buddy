@@ -154,9 +154,36 @@ func TestGroqReplyContract(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		io.WriteString(w, `{"choices":[{"message":{"content":"Nice!"}}]}`)
 	}))
-	got, err := client.Reply(context.Background(), []DialogueMessage{{Role: "user", Text: "I cook."}, {Role: "buddy", Text: "What do you cook?"}}, "Pasta.")
+	got, err := client.Reply(context.Background(), []DialogueMessage{{Role: "user", Text: "I cook."}, {Role: "buddy", Text: "What do you cook?"}}, "Pasta.", "simple")
 	if err != nil || got != "Nice!" {
 		t.Fatalf("Reply = %q, %v", got, err)
+	}
+}
+
+func TestGroqReplyUsesDistinctStyleInstructionsForSameQuestion(t *testing.T) {
+	var prompts []string
+	client := testGroq(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Fatal(err)
+		}
+		prompts = append(prompts, payload.Messages[0].Content)
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"choices":[{"message":{"content":"Tell me more about it."}}]}`)
+	}))
+	history := []DialogueMessage{{Role: "user", Text: "I like hiking."}}
+	for _, level := range []string{"simple", "advanced"} {
+		if _, err := client.Reply(context.Background(), history, "What is a good trail?", level); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(prompts) != 2 || prompts[0] == prompts[1] || !strings.Contains(prompts[0], "common everyday words") || !strings.Contains(prompts[1], "varied, precise vocabulary") {
+		t.Fatalf("style prompts = %#v", prompts)
 	}
 }
 
