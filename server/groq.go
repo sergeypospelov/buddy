@@ -153,7 +153,7 @@ func (g *Groq) Reply(ctx context.Context, history []DialogueMessage, transcript 
 		Role    string `json:"role"`
 		Content string `json:"content"`
 	}
-	messages := []chatMessage{{Role: "system", Content: "You are a friendly conversational English practice partner. Continue the conversation naturally in English. Do not correct or explain the user's English; reply briefly with a conversational question or comment."}}
+	messages := []chatMessage{{Role: "system", Content: buildSystemPrompt(turnOptionsFromContext(ctx))}}
 	for _, message := range history {
 		role := message.Role
 		if role == "buddy" {
@@ -190,6 +190,136 @@ func (g *Groq) Reply(ctx context.Context, history []DialogueMessage, transcript 
 		return "", ErrGroqResponse
 	}
 	return response.Choices[0].Message.Content, nil
+}
+
+func (g *Groq) Review(ctx context.Context, history []DialogueMessage) (ReviewResponse, error) {
+	type chatMessage struct {
+		Role    string `json:"role"`
+		Content string `json:"content"`
+	}
+	historyJSON, err := json.Marshal(history)
+	if err != nil {
+		return ReviewResponse{}, fmt.Errorf("encode review history: %w", err)
+	}
+	systemPrompt := `You are an English speaking coach reviewing a finished practice dialogue.
+Respond ONLY with valid JSON matching this schema (all explanations in Russian, quotes and corrections in English):
+{
+  "strength": {"quote": "exact quote from user", "explanation": "what went well in Russian"},
+  "issues": [{"quote": "exact quote from user", "correction": "corrected English phrase", "explanation": "explanation in Russian"}],
+  "criteria": [
+    {"id": "grammar", "label": "Грамматика", "score": 1..5 or null, "status": "scored" or "insufficient_data", "example": "quote from user or empty", "explanation": "explanation in Russian"},
+    {"id": "tense_consistency", "label": "Согласованность времён", "score": 1..5 or null, "status": "scored" or "insufficient_data", "example": "quote from user or empty", "explanation": "explanation in Russian"},
+    {"id": "vocabulary", "label": "Словарный запас", "score": 1..5 or null, "status": "scored" or "insufficient_data", "example": "quote from user or empty", "explanation": "explanation in Russian"},
+    {"id": "coherence", "label": "Связность речи", "score": 1..5 or null, "status": "scored" or "insufficient_data", "example": "quote from user or empty", "explanation": "explanation in Russian"}
+  ]
+}
+If the user made no clear errors, return "issues": [] and do not invent examples.
+If there is not enough evidence in the user's messages for a criterion, set "status": "insufficient_data", "score": null, and "example": "".`
+
+	messages := []chatMessage{
+		{Role: "system", Content: systemPrompt},
+		{Role: "user", Content: string(historyJSON)},
+	}
+	payload := struct {
+		Model    string        `json:"model"`
+		Messages []chatMessage `json:"messages"`
+	}{chatModel, messages}
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return ReviewResponse{}, fmt.Errorf("encode review request: %w", err)
+	}
+	req, cancel, err := g.newRequest(ctx, http.MethodPost, "/chat/completions", bytes.NewReader(encoded))
+	if err != nil {
+		return ReviewResponse{}, err
+	}
+	defer cancel()
+	req.Header.Set("Content-Type", "application/json")
+	var response struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if err := g.doJSON(req, &response); err != nil {
+		return ReviewResponse{}, err
+	}
+	if len(response.Choices) == 0 || strings.TrimSpace(response.Choices[0].Message.Content) == "" {
+		return ReviewResponse{}, ErrGroqResponse
+	}
+	content := strings.TrimSpace(response.Choices[0].Message.Content)
+	content = strings.TrimPrefix(content, "```json")
+	content = strings.TrimPrefix(content, "```")
+	content = strings.TrimSuffix(content, "```")
+	content = strings.TrimSpace(content)
+	var parsed ReviewResponse
+	if err := json.Unmarshal([]byte(content), &parsed); err != nil {
+		return ReviewResponse{}, ErrGroqResponse
+	}
+	return parsed, nil
+}
+
+func (g *Groq) Exercise(ctx context.Context, issue ReviewIssue, answer string) (ExerciseResponse, error) {
+	type chatMessage struct {
+		Role    string `json:"role"`
+		Content string `json:"content"`
+	}
+	issueJSON, err := json.Marshal(struct {
+		Issue  ReviewIssue `json:"issue"`
+		Answer string      `json:"answer"`
+	}{issue, answer})
+	if err != nil {
+		return ExerciseResponse{}, fmt.Errorf("encode exercise payload: %w", err)
+	}
+	systemPrompt := `You are an English speaking coach creating a focused micro-exercise for a single mistake.
+Respond ONLY with valid JSON:
+{"prompt": "short English prompt targeting this exact difficulty", "feedback": "Russian feedback on the user's answer (empty string if answer is empty)"}
+For example, for a past tense error, ask the user to talk briefly about what they did yesterday.
+If answer is non-empty, explain specifically whether the user avoided the noted difficulty and give one brief tip.`
+
+	payload := struct {
+		Model    string        `json:"model"`
+		Messages []chatMessage `json:"messages"`
+	}{
+		chatModel,
+		[]chatMessage{
+			{Role: "system", Content: systemPrompt},
+			{Role: "user", Content: string(issueJSON)},
+		},
+	}
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return ExerciseResponse{}, fmt.Errorf("encode exercise request: %w", err)
+	}
+	req, cancel, err := g.newRequest(ctx, http.MethodPost, "/chat/completions", bytes.NewReader(encoded))
+	if err != nil {
+		return ExerciseResponse{}, err
+	}
+	defer cancel()
+	req.Header.Set("Content-Type", "application/json")
+	var response struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if err := g.doJSON(req, &response); err != nil {
+		return ExerciseResponse{}, err
+	}
+	if len(response.Choices) == 0 || strings.TrimSpace(response.Choices[0].Message.Content) == "" {
+		return ExerciseResponse{}, ErrGroqResponse
+	}
+	content := strings.TrimSpace(response.Choices[0].Message.Content)
+	content = strings.TrimPrefix(content, "```json")
+	content = strings.TrimPrefix(content, "```")
+	content = strings.TrimSuffix(content, "```")
+	content = strings.TrimSpace(content)
+	var parsed ExerciseResponse
+	if err := json.Unmarshal([]byte(content), &parsed); err != nil {
+		return ExerciseResponse{}, ErrGroqResponse
+	}
+	return parsed, nil
 }
 
 func (g *Groq) newRequest(ctx context.Context, method, path string, body io.Reader) (*http.Request, context.CancelFunc, error) {
