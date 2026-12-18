@@ -16,19 +16,27 @@ import (
 type fakeAI struct {
 	audio             []byte
 	history           []DialogueMessage
+	complexity        SpeechComplexity
+	character         Character
+	review            Review
+	reviewErr         error
+	words             []WordTiming
+	uncertain         bool
 	transcript, reply string
 	calls             []string
 	err               error
 }
 
-func (f *fakeAI) Transcribe(_ context.Context, audio []byte) (string, error) {
+func (f *fakeAI) Transcribe(_ context.Context, audio []byte) (Transcription, error) {
 	f.calls = append(f.calls, "transcribe")
 	f.audio = append([]byte(nil), audio...)
-	return f.transcript, f.err
+	return Transcription{Text: f.transcript, Words: f.words, Uncertain: f.uncertain}, f.err
 }
-func (f *fakeAI) Reply(_ context.Context, history []DialogueMessage, transcript string) (string, error) {
+func (f *fakeAI) Reply(_ context.Context, history []DialogueMessage, transcript string, complexity SpeechComplexity, character Character) (string, error) {
 	f.calls = append(f.calls, "reply")
 	f.history = append([]DialogueMessage(nil), history...)
+	f.complexity = complexity
+	f.character = character
 	if f.err != nil {
 		return "", f.err
 	}
@@ -36,6 +44,15 @@ func (f *fakeAI) Reply(_ context.Context, history []DialogueMessage, transcript 
 		return "", errors.New("wrong transcript")
 	}
 	return f.reply, nil
+}
+
+func (f *fakeAI) Review(_ context.Context, history []DialogueMessage) (Review, error) {
+	f.calls = append(f.calls, "review")
+	f.history = append([]DialogueMessage(nil), history...)
+	if f.reviewErr != nil {
+		return Review{}, f.reviewErr
+	}
+	return f.review, nil
 }
 
 func turnRequest(t *testing.T, audio []byte, history string, contentType string) *http.Request {

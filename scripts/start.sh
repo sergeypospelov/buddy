@@ -33,6 +33,11 @@ done
 kill -0 "$server_pid" 2>/dev/null || exit 1
 unset GROQ_API_KEY
 electron=$(node -p 'require("./desktop/node_modules/electron")')
-"$electron" "$PWD/desktop" &
+sandbox=desktop/node_modules/electron/dist/chrome-sandbox
+sandbox_flags=
+if [ ! -u "$sandbox" ] || [ "$(stat -c '%u' "$sandbox" 2>/dev/null)" != 0 ]; then
+  sandbox_flags=--no-sandbox
+fi
+"$electron" $sandbox_flags "$PWD/desktop" &
 desktop_pid=$!
 wait "$desktop_pid"
