@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { activeSpecs, checkCoverage, resolveSpec } from './spec-coverage.mjs';
+import { activeSpecs, checkCoverage, checkCoverageAcrossSpecs, resolveSpec } from './spec-coverage.mjs';
 
 test('selects the active delta before archive and the main spec afterwards', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'buddy-spec-'));
@@ -55,8 +55,28 @@ test('reports duplicate IDs in the spec', () => {
   ]);
 });
 
+test('allows an unchanged scenario ID to appear in separate main and delta specs', () => {
+  assert.deepEqual(checkCoverageAcrossSpecs(['[SD-005]', '[SD-005]'], 'test [SD-005]'), []);
+});
+
 test('reports duplicate IDs in E2E annotations', () => {
   assert.deepEqual(checkCoverage('[SD-001]', 'test [SD-001][SD-001]'), [
     'duplicate scenario ID in E2E annotations: SD-001',
   ]);
+});
+
+test('documents server-side ElevenLabs setup without exposing credentials to the client', async () => {
+  const [readme, envExample, client] = await Promise.all([
+    readFile(new URL('../README.md', import.meta.url), 'utf8'),
+    readFile(new URL('../.env.example', import.meta.url), 'utf8'),
+    readFile(new URL('../desktop/app/page.tsx', import.meta.url), 'utf8'),
+  ]);
+  for (const name of ['ELEVENLABS_API_KEY', 'ELEVENLABS_VOICE_ID', 'ELEVENLABS_MODEL_ID']) {
+    assert.ok(envExample.includes(`${name}=`), `missing ${name} in .env.example`);
+    assert.ok(readme.includes(name), `missing ${name} in README`);
+  }
+  assert.match(readme, /`POST \/v1\/speech`/);
+  assert.match(readme, /только текст выбранного ответа Buddy/);
+  assert.match(readme, /не включайте его в клиентскую сборку/);
+  assert.doesNotMatch(client, /ELEVENLABS_(?:API_KEY|VOICE_ID|MODEL_ID)/);
 });

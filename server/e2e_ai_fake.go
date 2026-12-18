@@ -48,7 +48,7 @@ func (ai *e2eFakeAI) Transcribe(_ context.Context, audio []byte) (string, error)
 	return "I like to practice English", nil
 }
 
-func (ai *e2eFakeAI) Reply(_ context.Context, history []DialogueMessage, _, level string) (string, error) {
+func (ai *e2eFakeAI) Reply(_ context.Context, history []DialogueMessage, transcript, level, partnerID string) (string, error) {
 	ai.mu.Lock()
 	defer ai.mu.Unlock()
 	ai.replyCalls++
@@ -70,6 +70,14 @@ func (ai *e2eFakeAI) Reply(_ context.Context, history []DialogueMessage, _, leve
 		}
 	}
 	ai.lastHistory = append([]DialogueMessage(nil), history...)
+	if transcript == "Let's practise ordering coffee" {
+		if partnerID == "barista" {
+			return "Of course! What would you like to order?", nil
+		}
+		if partnerID == "teacher" {
+			return "We can practise saying, ‘I'd like a coffee, please.’ What would you like to order?", nil
+		}
+	}
 	if level == "advanced" {
 		return "That's a fascinating way to develop your English fluency.", nil
 	}

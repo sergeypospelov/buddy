@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "test": "test_server_dir=$(mktemp -d) && trap 'rm -rf \"$test_server_dir\"' EXIT && (cd ../server && go build -tags e2e -o \"$test_server_dir/buddy-server\" .) && BUDDY_E2E_SERVER=\"$test_server_dir/buddy-server\" playwright test",
+    "test:unit": "node speech-level.test.mjs && node ../desktop/app/PartnerAvatar.test.cjs",
     "check:spec": "node spec-coverage.mjs"
   },
   "devDependencies": {

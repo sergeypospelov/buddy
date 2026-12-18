@@ -154,7 +154,7 @@ func TestGroqReplyContract(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		io.WriteString(w, `{"choices":[{"message":{"content":"Nice!"}}]}`)
 	}))
-	got, err := client.Reply(context.Background(), []DialogueMessage{{Role: "user", Text: "I cook."}, {Role: "buddy", Text: "What do you cook?"}}, "Pasta.", "simple")
+	got, err := client.Reply(context.Background(), []DialogueMessage{{Role: "user", Text: "I cook."}, {Role: "buddy", Text: "What do you cook?"}}, "Pasta.", "simple", "teacher")
 	if err != nil || got != "Nice!" {
 		t.Fatalf("Reply = %q, %v", got, err)
 	}
@@ -178,12 +178,45 @@ func TestGroqReplyUsesDistinctStyleInstructionsForSameQuestion(t *testing.T) {
 	}))
 	history := []DialogueMessage{{Role: "user", Text: "I like hiking."}}
 	for _, level := range []string{"simple", "advanced"} {
-		if _, err := client.Reply(context.Background(), history, "What is a good trail?", level); err != nil {
+		if _, err := client.Reply(context.Background(), history, "What is a good trail?", level, "teacher"); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if len(prompts) != 2 || prompts[0] == prompts[1] || !strings.Contains(prompts[0], "common everyday words") || !strings.Contains(prompts[1], "varied, precise vocabulary") {
 		t.Fatalf("style prompts = %#v", prompts)
+	}
+}
+
+func TestGroqReplyUsesPartnerSpecificSystemInstructions(t *testing.T) {
+	var prompts []string
+	client := testGroq(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Fatal(err)
+		}
+		prompts = append(prompts, payload.Messages[0].Content)
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"choices":[{"message":{"content":"Let's keep talking about coffee."}}]}`)
+	}))
+	history := []DialogueMessage{{Role: "user", Text: "I want a coffee."}}
+	for _, partnerID := range []string{"teacher", "barista"} {
+		if _, err := client.Reply(context.Background(), history, "Let's practise ordering coffee", "simple", partnerID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(prompts) != 2 || prompts[0] == prompts[1] {
+		t.Fatalf("partner prompts = %#v", prompts)
+	}
+	if !strings.Contains(prompts[0], "English conversation teacher") || !strings.Contains(prompts[0], "common everyday words") {
+		t.Errorf("teacher prompt lost role or simple style: %q", prompts[0])
+	}
+	if !strings.Contains(prompts[1], "warm and helpful barista") || !strings.Contains(prompts[1], "common everyday words") {
+		t.Errorf("barista prompt lost role or simple style: %q", prompts[1])
 	}
 }
 

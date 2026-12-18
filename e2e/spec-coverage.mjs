@@ -26,13 +26,19 @@ function duplicates(ids) {
 }
 
 export function checkCoverage(specText, e2eText) {
-  const specIds = idsFrom(specText);
+  return checkCoverageAcrossSpecs([specText], e2eText);
+}
+
+export function checkCoverageAcrossSpecs(specTexts, e2eText) {
+  const specIds = specTexts.flatMap(idsFrom);
   const e2eIds = idsFrom(e2eText);
   const specSet = new Set(specIds);
   const e2eSet = new Set(e2eIds);
   const errors = [];
 
-  for (const id of duplicates(specIds)) errors.push(`duplicate scenario ID in spec: ${id}`);
+  for (const specText of specTexts) {
+    for (const id of duplicates(idsFrom(specText))) errors.push(`duplicate scenario ID in spec: ${id}`);
+  }
   for (const id of duplicates(e2eIds)) errors.push(`duplicate scenario ID in E2E annotations: ${id}`);
   for (const id of specIds) {
     if (!e2eSet.has(id)) errors.push(`missing E2E coverage for scenario: ${id}`);
@@ -74,10 +80,10 @@ export async function activeSpecs(root = projectRoot) {
 
 export async function run(specPaths, e2ePath = defaultE2ePath) {
   const sources = specPaths?.length ? specPaths.map((path) => resolve(path)) : await activeSpecs();
-  const specText = (await Promise.all(sources.map((path) => readFile(path, 'utf8')))).join('\n');
+  const specTexts = await Promise.all(sources.map((path) => readFile(path, 'utf8')));
   const files = await collectE2eFiles(e2ePath);
   const e2eText = (await Promise.all(files.map((file) => readFile(file, 'utf8')))).join('\n');
-  const errors = checkCoverage(specText, e2eText);
+  const errors = checkCoverageAcrossSpecs(specTexts, e2eText);
   if (errors.length) {
     throw new Error(['Specification coverage check failed:', ...errors].join('\n'));
   }

@@ -17,7 +17,7 @@ type fakeAI struct {
 	audio             []byte
 	history           []DialogueMessage
 	transcript, reply string
-	level             string
+	level, partnerID  string
 	calls             []string
 	err               error
 }
@@ -27,10 +27,11 @@ func (f *fakeAI) Transcribe(_ context.Context, audio []byte) (string, error) {
 	f.audio = append([]byte(nil), audio...)
 	return f.transcript, f.err
 }
-func (f *fakeAI) Reply(_ context.Context, history []DialogueMessage, transcript, level string) (string, error) {
+func (f *fakeAI) Reply(_ context.Context, history []DialogueMessage, transcript, level, partnerID string) (string, error) {
 	f.calls = append(f.calls, "reply")
 	f.history = append([]DialogueMessage(nil), history...)
 	f.level = level
+	f.partnerID = partnerID
 	if f.err != nil {
 		return "", f.err
 	}
@@ -85,8 +86,8 @@ func TestTurnSuccessIsolationAndOrder(t *testing.T) {
 	if string(fake.audio) != "current-audio" || len(fake.history) != 2 || fake.calls[0] != "transcribe" || fake.calls[1] != "reply" {
 		t.Fatalf("fake=%+v", fake)
 	}
-	if fake.level != "simple" {
-		t.Fatalf("level=%q, want default simple", fake.level)
+	if fake.level != "simple" || fake.partnerID != "teacher" {
+		t.Fatalf("level=%q partner=%q, want default simple and teacher", fake.level, fake.partnerID)
 	}
 }
 

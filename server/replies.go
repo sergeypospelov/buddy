@@ -12,6 +12,7 @@ type replyRequest struct {
 	History    []DialogueMessage `json:"history"`
 	Transcript string            `json:"transcript"`
 	Level      string            `json:"level,omitempty"`
+	PartnerID  string            `json:"partner_id,omitempty"`
 }
 
 func newReplyHandler(ai TurnAI) http.Handler {
@@ -45,11 +46,18 @@ func newReplyHandler(ai TurnAI) http.Handler {
 			writeTurnError(w, turnError{"invalid_level", http.StatusBadRequest})
 			return
 		}
+		if input.PartnerID == "" {
+			input.PartnerID = "teacher"
+		}
+		if _, ok := findConversationPartner(input.PartnerID); !ok {
+			writeTurnError(w, turnError{"invalid_partner", http.StatusBadRequest})
+			return
+		}
 		if ai == nil {
 			writeTurnError(w, turnError{"upstream_error", http.StatusBadGateway})
 			return
 		}
-		reply, err := ai.Reply(r.Context(), input.History, input.Transcript, input.Level)
+		reply, err := ai.Reply(r.Context(), input.History, input.Transcript, input.Level, input.PartnerID)
 		if err != nil {
 			writeTurnError(w, mapAIError(err))
 			return

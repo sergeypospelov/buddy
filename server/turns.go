@@ -23,7 +23,7 @@ const (
 
 type TurnAI interface {
 	Transcribe(context.Context, []byte) (string, error)
-	Reply(context.Context, []DialogueMessage, string, string) (string, error)
+	Reply(context.Context, []DialogueMessage, string, string, string) (string, error)
 }
 
 type turnHistoryObserver interface {
@@ -62,7 +62,7 @@ func newTurnHandler(ai TurnAI) http.Handler {
 			writeTurnError(w, turnError{"invalid_transcript", http.StatusUnprocessableEntity})
 			return
 		}
-		reply, err := ai.Reply(r.Context(), history, transcript, level)
+		reply, err := ai.Reply(r.Context(), history, transcript, level, "teacher")
 		if err != nil {
 			writeTurnError(w, mapAIError(err))
 			return

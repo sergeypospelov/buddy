@@ -1,11 +1,15 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import PartnerAvatar from './PartnerAvatar';
+import { initialSpeechMouthState, updateSpeechMouthState } from './speech-level.mjs';
 
-type Message = { role: 'user' | 'buddy'; text: string };
+type DialogueMessage = { role: 'user' | 'buddy'; text: string };
+type Message = DialogueMessage & { id: string; partnerId?: string };
 type Status = 'ready' | 'recording' | 'waiting';
 type SpeechLevel = 'simple' | 'advanced';
-type FailedReply = { transcript: string; history: Message[]; level: SpeechLevel };
+type FailedReply = { transcript: string; history: DialogueMessage[]; level: SpeechLevel; partnerId: string };
+type Partner = { id: string; name: string; description: string; avatar: string };
 type AudioInput = Pick<MediaDeviceInfo, 'deviceId' | 'label'>;
 
 const maxHistoryMessages = 100;
@@ -36,6 +40,12 @@ function resampleTo16k(input: Float32Array, sampleRate: number): Float32Array {
 
 export default function Home() {
   const [messages, setMessages] = useState<Message[]>([]);
+  const [speechPlayingId, setSpeechPlayingId] = useState<string | null>(null);
+  const [speechPendingId, setSpeechPendingId] = useState<string | null>(null);
+  const [speechMouth, setSpeechMouth] = useState<{ messageId: string; level: number } | null>(null);
+  const [speechErrors, setSpeechErrors] = useState<Record<string, string>>({});
+  const [partners, setPartners] = useState<Partner[]>([]);
+  const [selectedPartnerId, setSelectedPartnerId] = useState('teacher');
   const [status, setStatus] = useState<Status>('ready');
   const [notice, setNotice] = useState('Речь распознаётся на устройстве. Текст диалога передаётся в Groq для генерации ответа. При первом запуске распознавания модель загружается один раз.');
   const [failedReply, setFailedReply] = useState<FailedReply | null>(null);
@@ -59,7 +69,18 @@ export default function Home() {
   const sessionToken = useRef(0);
   const cancelled = useRef(false);
   const previousQuestion = useRef('');
+  const messageSequence = useRef(0);
   const recordingLevel = useRef<SpeechLevel>('simple');
+  const recordingPartnerId = useRef('teacher');
+  const speechBuffers = useRef(new Map<string, AudioBuffer>());
+  const speechContext = useRef<AudioContext | null>(null);
+  const speechSource = useRef<AudioBufferSourceNode | null>(null);
+  const speechAnalyser = useRef<AnalyserNode | null>(null);
+  const speechAnalysisFrame = useRef<number | null>(null);
+  const speechMouthSignal = useRef(initialSpeechMouthState());
+  const speechRequest = useRef<AbortController | null>(null);
+  const speechRequestToken = useRef(0);
+  const speechDisclosureShown = useRef(false);
   const meterContext = useRef<AudioContext | null>(null);
   const meterFrame = useRef<number | null>(null);
   const recognitionWorker = useRef<Worker | null>(null);
@@ -68,7 +89,7 @@ export default function Home() {
   const recognitionSource = useRef<MediaStreamAudioSourceNode | null>(null);
   const recognitionProcessor = useRef<ScriptProcessorNode | null>(null);
   const recognitionSilencer = useRef<GainNode | null>(null);
-  const recordingHistory = useRef<Message[]>([]);
+  const recordingHistory = useRef<DialogueMessage[]>([]);
   const finalized = useRef(false);
 
   const stopMeter = (updateState = true) => {
@@ -247,24 +268,141 @@ export default function Home() {
     setNotice(message);
   };
 
-  const generateReply = async (transcript: string, history: Message[], level: SpeechLevel) => {
+  const createMessageId = () => {
+    messageSequence.current += 1;
+    return `message-${messageSequence.current}`;
+  };
+
+  const stopSpeechPlayback = () => {
+    speechRequestToken.current += 1;
+    speechRequest.current?.abort();
+    speechRequest.current = null;
+    if (speechAnalysisFrame.current !== null) cancelAnimationFrame(speechAnalysisFrame.current);
+    speechAnalysisFrame.current = null;
+    speechMouthSignal.current = initialSpeechMouthState();
+    const source = speechSource.current;
+    speechSource.current = null;
+    if (source) {
+      source.onended = null;
+      try { source.stop(); } catch { /* the source may have ended */ }
+      try { source.disconnect(); } catch { /* already disconnected */ }
+    }
+    const analyser = speechAnalyser.current;
+    speechAnalyser.current = null;
+    try { analyser?.disconnect(); } catch { /* already disconnected */ }
+    setSpeechPlayingId(null);
+    setSpeechPendingId(null);
+    setSpeechMouth(null);
+  };
+
+  const playSpeech = async (messageId: string, text: string) => {
+    stopSpeechPlayback();
+    const token = ++speechRequestToken.current;
+    setSpeechErrors((current) => {
+      const next = { ...current };
+      delete next[messageId];
+      return next;
+    });
+    setSpeechPendingId(messageId);
+    try {
+      const context = speechContext.current ?? new AudioContext();
+      speechContext.current = context;
+      const resumeAudio = context.resume();
+      let buffer = speechBuffers.current.get(messageId);
+      if (!buffer) {
+        if (!speechDisclosureShown.current) {
+          setNotice('При первом озвучивании текст выбранного ответа будет передан облачному провайдеру ElevenLabs. Запись с микрофона не отправляется.');
+          await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+          speechDisclosureShown.current = true;
+        }
+        if (token !== speechRequestToken.current) return;
+        const controller = new AbortController();
+        speechRequest.current = controller;
+        const response = await fetch('/v1/speech', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text }),
+          signal: controller.signal,
+        });
+        if (!response.ok) {
+          const error = await response.json().catch(() => ({})) as { code?: string };
+          if (error.code === 'tts_not_configured') throw new Error('not-configured');
+          throw new Error('synthesis-failed');
+        }
+        const encoded = await response.arrayBuffer();
+        buffer = await context.decodeAudioData(encoded.slice(0));
+        if (token !== speechRequestToken.current) return;
+        speechBuffers.current.set(messageId, buffer);
+      }
+      await resumeAudio;
+      if (token !== speechRequestToken.current) return;
+      const source = context.createBufferSource();
+      const analyser = context.createAnalyser();
+      analyser.fftSize = 256;
+      source.buffer = buffer;
+      source.connect(analyser);
+      analyser.connect(context.destination);
+      speechSource.current = source;
+      speechAnalyser.current = analyser;
+      source.onended = () => {
+        if (speechSource.current !== source) return;
+        if (speechAnalysisFrame.current !== null) cancelAnimationFrame(speechAnalysisFrame.current);
+        speechAnalysisFrame.current = null;
+        speechMouthSignal.current = initialSpeechMouthState();
+        speechSource.current = null;
+        speechAnalyser.current = null;
+        try { source.disconnect(); } catch { /* already disconnected */ }
+        try { analyser.disconnect(); } catch { /* already disconnected */ }
+        setSpeechPlayingId(null);
+        setSpeechMouth(null);
+      };
+      source.start(0);
+      const samples = new Float32Array(analyser.fftSize);
+      const samplePlayback = () => {
+        if (speechSource.current !== source || speechAnalyser.current !== analyser) return;
+        analyser.getFloatTimeDomainData(samples);
+        let energy = 0;
+        for (const value of samples) energy += value * value;
+        const signal = updateSpeechMouthState(Math.sqrt(energy / samples.length), speechMouthSignal.current);
+        speechMouthSignal.current = signal;
+        setSpeechMouth({ messageId, level: signal.opening });
+        speechAnalysisFrame.current = requestAnimationFrame(samplePlayback);
+      };
+      speechAnalysisFrame.current = requestAnimationFrame(samplePlayback);
+      speechRequest.current = null;
+      setSpeechPendingId(null);
+      setSpeechPlayingId(messageId);
+      setNotice('Воспроизводится выбранный ответ Buddy.');
+    } catch (error) {
+      if (token !== speechRequestToken.current) return;
+      speechRequest.current = null;
+      setSpeechPendingId(null);
+      const message = error instanceof Error && error.message === 'not-configured'
+        ? 'Озвучивание недоступно: облачный поставщик речи не настроен на сервере.'
+        : 'Не удалось озвучить ответ. Проверьте подключение и повторите попытку.';
+      setSpeechErrors((current) => ({ ...current, [messageId]: message }));
+      setNotice(message);
+    }
+  };
+
+  const generateReply = async (transcript: string, history: DialogueMessage[], level: SpeechLevel, partnerId: string) => {
     setStatus('waiting');
     setWaitingText('Buddy готовит ответ…');
     try {
       const response = await fetch('/v1/replies', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ history, transcript, level }),
+        body: JSON.stringify({ history, transcript, level, partner_id: partnerId }),
       });
       if (!response.ok) throw new Error('reply generation failed');
       const result = await response.json() as { reply: string };
-      setMessages((current) => [...current, { role: 'buddy', text: result.reply }]);
+      setMessages((current) => [...current, { id: createMessageId(), role: 'buddy', text: result.reply, partnerId }]);
       setFailedReply(null);
       setTranscriptionFailed(false);
       setStatus('ready');
       setNotice('Реплика обработана.');
     } catch {
-      setFailedReply({ transcript, history: [...history], level });
+      setFailedReply({ transcript, history: [...history], level, partnerId });
       setStatus('ready');
       setNotice('Не удалось получить ответ Buddy. Повторите генерацию без новой записи.');
     }
@@ -280,18 +418,21 @@ export default function Home() {
       return;
     }
     setTranscriptionFailed(false);
-    const history = recordingHistory.current.map((message) => ({ ...message }));
-    setMessages((current) => [...current, { role: 'user', text }]);
+    const history = recordingHistory.current.map(({ role, text }) => ({ role, text }));
+      setMessages((current) => [...current, { id: createMessageId(), role: 'user', text }]);
     setNotice('Buddy готовит ответ…');
-    void generateReply(text, history, recordingLevel.current);
+    void generateReply(text, history, recordingLevel.current, recordingPartnerId.current);
   };
 
   const retryReply = () => {
     if (!failedReply || status === 'waiting') return;
-    void generateReply(failedReply.transcript, failedReply.history, failedReply.level);
+    void generateReply(failedReply.transcript, failedReply.history, failedReply.level, failedReply.partnerId);
   };
 
   const startNewConversation = () => {
+    stopSpeechPlayback();
+    speechBuffers.current.clear();
+    setSpeechErrors({});
     setMessages([]);
     setFailedReply(null);
     setSuggestedQuestion('');
@@ -315,6 +456,7 @@ export default function Home() {
       setNotice('Выбранный микрофон недоступен. Выберите другое устройство.');
       return;
     }
+    stopSpeechPlayback();
     releasePreview();
     setMicOpen(false);
     const token = ++sessionToken.current;
@@ -322,7 +464,8 @@ export default function Home() {
     finalized.current = false;
     setTranscriptionFailed(false);
     recordingLevel.current = difficulty;
-    recordingHistory.current = messages.map((message) => ({ ...message }));
+    recordingPartnerId.current = selectedPartnerId;
+    recordingHistory.current = messages.map(({ role, text }) => ({ role, text }));
     pendingStart.current = { token, fromSpace };
     try {
       const audio: boolean | MediaTrackConstraints = selectedDeviceId
@@ -467,6 +610,19 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
+    let disposed = false;
+    void fetch('/v1/partners').then((response) => {
+      if (!response.ok) throw new Error('partner catalog unavailable');
+      return response.json() as Promise<Partner[]>;
+    }).then((profiles) => {
+      if (!disposed) setPartners(profiles);
+    }).catch(() => {
+      if (!disposed) setNotice('Не удалось загрузить список собеседников. Перезапустите Buddy и попробуйте снова.');
+    });
+    return () => { disposed = true; };
+  }, []);
+
+  useEffect(() => {
     const down = (event: KeyboardEvent) => {
       if (event.code !== 'Space' || event.repeat || spaceHeld.current || (event.target as HTMLElement)?.matches('button, input, textarea, select')) return;
       event.preventDefault(); spaceHeld.current = true; void startRecording(true);
@@ -494,7 +650,33 @@ export default function Home() {
     return () => { window.removeEventListener('keydown', down); window.removeEventListener('keyup', up); window.removeEventListener('blur', blur); };
   });
 
-  useEffect(() => () => {
+  const disposeSpeechPlayback = () => {
+    speechRequestToken.current += 1;
+    speechRequest.current?.abort();
+    speechRequest.current = null;
+    const activeSpeechSource = speechSource.current;
+    speechSource.current = null;
+    if (speechAnalysisFrame.current !== null) cancelAnimationFrame(speechAnalysisFrame.current);
+    speechAnalysisFrame.current = null;
+    speechMouthSignal.current = initialSpeechMouthState();
+    if (activeSpeechSource) {
+      activeSpeechSource.onended = null;
+      try { activeSpeechSource.stop(); } catch { /* the source may have ended */ }
+      try { activeSpeechSource.disconnect(); } catch { /* already disconnected */ }
+    }
+    speechAnalyser.current?.disconnect();
+    speechAnalyser.current = null;
+    speechBuffers.current.clear();
+    const playbackContext = speechContext.current;
+    speechContext.current = null;
+    if (playbackContext && playbackContext.state !== 'closed') void playbackContext.close().catch(() => undefined);
+  };
+
+  useEffect(() => {
+    window.addEventListener('beforeunload', disposeSpeechPlayback);
+    return () => {
+      window.removeEventListener('beforeunload', disposeSpeechPlayback);
+      disposeSpeechPlayback();
     recorder.current?.stream.getTracks().forEach((track) => track.stop());
     previewStream.current?.getTracks().forEach((track) => track.stop());
     if (recognitionWorker.current) {
@@ -509,6 +691,7 @@ export default function Home() {
     if (meterFrame.current !== null) cancelAnimationFrame(meterFrame.current);
     const context = meterContext.current;
     if (context && context.state !== 'closed') void context.close().catch(() => undefined);
+    };
   }, []);
 
   const historyFull = messages.length >= maxHistoryMessages;
@@ -570,6 +753,22 @@ export default function Home() {
       {historyFull && <button onClick={startNewConversation}>Новый разговор</button>}
       <button onClick={exportConversation}>Экспортировать разговор</button>
     </header>
+    <section className="partner-picker" aria-label="Выбор собеседника">
+      <h2>С кем поговорим?</h2>
+      <div className="partner-options">
+        {partners.map((partner) => <button
+          className={`partner-option${selectedPartnerId === partner.id ? ' selected' : ''}`}
+          key={partner.id}
+          type="button"
+          aria-pressed={selectedPartnerId === partner.id}
+          disabled={status !== 'ready'}
+          onClick={() => setSelectedPartnerId(partner.id)}
+        >
+          <img src={partner.avatar} width="56" height="56" alt="" />
+          <span className="partner-details"><strong>{partner.name}</strong><small>{partner.description}</small></span>
+        </button>)}
+      </div>
+    </section>
     {(micOpen || status === 'recording') && <section className="microphone-panel" aria-label="Настройки микрофона">
       <label>Микрофон
       <select aria-label="Выбранный микрофон" value={selectedDeviceId} disabled={status === 'recording'} onChange={(event) => { setSelectedDeviceId(event.target.value); setDeviceNotice(''); }}>
@@ -584,7 +783,28 @@ export default function Home() {
         <p className="empty">Чтобы начать, скажите что-нибудь по-английски.</p>
         {suggestedQuestion && <aside className="topic-suggestion" aria-label="Вопрос для разминки"><span>Вопрос для разминки</span><p lang="en">{suggestedQuestion}</p></aside>}
         <button onClick={suggestQuestion}>{suggestedQuestion ? 'Другой вопрос' : 'Предложить вопрос'}</button>
-      </div> : messages.map((message, index) => <article className={`message ${message.role}`} key={`${message.role}-${index}`}><div className="label">{message.role === 'user' ? 'Вы' : 'Buddy'}</div><p lang="en">{message.text}</p><button className="copy-message" onClick={() => void copyMessage(message.text)} aria-label="Скопировать реплику">Копировать</button></article>)}
+      </div> : messages.map((message, index) => {
+        const partner = message.role === 'buddy'
+          ? partners.find((profile) => profile.id === (message.partnerId ?? 'teacher'))
+          : undefined;
+        return <article className={`message ${message.role}`} key={message.id}>
+          {partner ? <div className="message-author"><PartnerAvatar partner={partner} mouthOpening={speechMouth?.messageId === message.id ? speechMouth.level : 0} /><span className="label">{partner.name}</span></div> : <div className="label">Вы</div>}
+          <p lang="en">{message.text}</p>
+          {message.role === 'buddy' && <div className="message-actions">
+            <button
+              className="speech-message"
+              type="button"
+              aria-label={speechPlayingId === message.id || speechPendingId === message.id ? 'Остановить озвучивание' : speechErrors[message.id] ? 'Повторить озвучивание' : 'Озвучить ответ'}
+              aria-pressed={speechPlayingId === message.id}
+              onClick={() => speechPlayingId === message.id || speechPendingId === message.id ? stopSpeechPlayback() : void playSpeech(message.id, message.text)}
+            >
+              {speechPlayingId === message.id || speechPendingId === message.id ? 'Остановить озвучивание' : speechErrors[message.id] ? 'Повторить озвучивание' : 'Озвучить'}
+            </button>
+            {speechErrors[message.id] && <small className="speech-error" role="alert">{speechErrors[message.id]}</small>}
+          </div>}
+          <button className="copy-message" onClick={() => void copyMessage(message.text)} aria-label="Скопировать реплику">Копировать</button>
+        </article>;
+      })}
       {draftText && <article className="draft-message" aria-label="Черновик распознавания"><div className="label">Черновик</div><p lang="en">{draftText}</p></article>}
       {status === 'waiting' && <p className="waiting">{waitingText}</p>}
     </section>

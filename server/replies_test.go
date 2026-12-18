@@ -26,8 +26,8 @@ func TestReplyEndpointPassesTextAndLevel(t *testing.T) {
 			}
 			rr := httptest.NewRecorder()
 			newReplyHandler(fake).ServeHTTP(rr, replyRequestForTest(body))
-			if rr.Code != http.StatusOK || fake.level != tc.want {
-				t.Fatalf("status=%d level=%q body=%s", rr.Code, fake.level, rr.Body.String())
+			if rr.Code != http.StatusOK || fake.level != tc.want || fake.partnerID != "teacher" {
+				t.Fatalf("status=%d level=%q partner=%q body=%s", rr.Code, fake.level, fake.partnerID, rr.Body.String())
 			}
 			if len(fake.calls) != 1 || fake.calls[0] != "reply" || len(fake.history) != 1 || fake.history[0].Text != "Earlier" {
 				t.Fatalf("calls=%v history=%+v", fake.calls, fake.history)
@@ -55,6 +55,28 @@ func TestReplyEndpointRejectsInvalidInputBeforeGeneration(t *testing.T) {
 				t.Fatalf("status=%d calls=%v body=%s", rr.Code, fake.calls, rr.Body.String())
 			}
 		})
+	}
+}
+
+func TestReplyEndpointRejectsUnknownPartner(t *testing.T) {
+	fake := &fakeAI{reply: "should not be used"}
+	rr := httptest.NewRecorder()
+	newReplyHandler(fake).ServeHTTP(rr, replyRequestForTest(`{"history":[],"transcript":"Hi","partner_id":"untrusted prompt"}`))
+	if rr.Code != http.StatusBadRequest || !bytes.Contains(rr.Body.Bytes(), []byte(`"code":"invalid_partner"`)) || len(fake.calls) != 0 {
+		t.Fatalf("status=%d calls=%v body=%s", rr.Code, fake.calls, rr.Body.String())
+	}
+}
+
+func TestReplyEndpointAcceptsKnownPartnerAndPreservesHistory(t *testing.T) {
+	fake := &fakeAI{reply: "What would you like?", transcript: "Coffee"}
+	body := `{"history":[{"role":"user","text":"Earlier"}],"transcript":"Coffee","partner_id":"barista"}`
+	rr := httptest.NewRecorder()
+	newReplyHandler(fake).ServeHTTP(rr, replyRequestForTest(body))
+	if rr.Code != http.StatusOK || fake.partnerID != "barista" {
+		t.Fatalf("status=%d partner=%q body=%s", rr.Code, fake.partnerID, rr.Body.String())
+	}
+	if len(fake.history) != 1 || fake.history[0] != (DialogueMessage{Role: "user", Text: "Earlier"}) {
+		t.Fatalf("history changed: %+v", fake.history)
 	}
 }
 
