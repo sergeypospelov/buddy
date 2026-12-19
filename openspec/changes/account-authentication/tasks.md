@@ -16,7 +16,7 @@
 
 - [x] 3.1 Wire the session store into the existing verified-principal middleware for account-owned routes; API tests prove missing, expired, and revoked sessions fail and request-supplied owner IDs cannot select another account.
 - [x] 3.2 Add owner-scoped `GET /v1/account` and `PUT /v1/account/settings`; repository/API tests verify `(iss, sub)` reuse, changed email does not fork an account, and a second session restores saved profile and portable preferences while microphone IDs stay local.
-- [ ] 3.3 Apply the owner guard to protected conversation, review, and audio resource routes; tests using two fake principals verify direct resource URLs reveal no other account's data. Keep stateless guest endpoints unchanged.
+- [x] 3.3 Apply the owner guard to protected conversation, review, and audio resource routes; tests using two fake principals verify direct resource URLs reveal no other account's data. Keep stateless guest endpoints unchanged.
 
 ## 4. Electron account controls
 
@@ -25,7 +25,7 @@
 
 ## 5. Integration and deployment configuration
 
-- [ ] 5.1 Add E2E scenarios for one account across two clients, two separate accounts, preference restoration, logout revocation, and direct-link isolation; tests use a local fake OIDC provider and seeded private resources.
+- [x] 5.1 Add E2E scenarios for one account across two clients, two separate accounts, preference restoration, logout revocation, and direct-link isolation; tests use a local fake OIDC provider and seeded private resources.
 - [x] 5.2 Document Google web/desktop client registration, exact task 18 HTTPS redirect configuration, runtime environment variables, and local fake-provider tests; verify documented commands do not require real OAuth or LLM secrets.
 
 ## Workflow follow-up

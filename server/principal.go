@@ -44,6 +44,19 @@ func authenticatedPrincipalHandler(authenticator PrincipalAuthenticator, next ht
 	})
 }
 
+// Optional identity keeps the existing guest voice endpoint available while
+// allowing a valid same-origin session to receive its owner's memory context.
+func optionalPrincipalHandler(authenticator PrincipalAuthenticator, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if authenticator != nil {
+			if principal, err := authenticator.AuthenticatePrincipal(r); err == nil && validPrincipal(principal) {
+				r = withVerifiedPrincipal(r, principal)
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func validPrincipal(principal Principal) bool {
 	accountID := strings.TrimSpace(principal.AccountID)
 	if accountID == "" || len(accountID) > 255 || accountID != principal.AccountID {

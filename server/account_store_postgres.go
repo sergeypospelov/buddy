@@ -6,13 +6,15 @@ import (
 	"embed"
 	"errors"
 	"fmt"
+	"io/fs"
+	"sort"
 	"strings"
 	"time"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
-//go:embed migrations/0001_account_authentication.sql
+//go:embed migrations/*.sql
 var accountMigrations embed.FS
 
 type PostgresAccountStore struct {
@@ -41,19 +43,25 @@ func (s *PostgresAccountStore) Close() error {
 }
 
 func (s *PostgresAccountStore) ApplyMigrations(ctx context.Context) error {
-	query, err := accountMigrations.ReadFile("migrations/0001_account_authentication.sql")
+	entries, err := fs.Glob(accountMigrations, "migrations/*.sql")
 	if err != nil {
-		return fmt.Errorf("read account migrations: %w", err)
+		return fmt.Errorf("list account migrations: %w", err)
 	}
-	statements := splitMigrationStatements(string(query))
+	sort.Strings(entries)
 	transaction, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin account migrations: %w", err)
 	}
 	defer transaction.Rollback()
-	for _, statement := range statements {
-		if _, err := transaction.ExecContext(ctx, statement); err != nil {
-			return fmt.Errorf("apply account migration statement: %w", err)
+	for _, name := range entries {
+		query, err := accountMigrations.ReadFile(name)
+		if err != nil {
+			return fmt.Errorf("read migration %s: %w", name, err)
+		}
+		for _, statement := range splitMigrationStatements(string(query)) {
+			if _, err := transaction.ExecContext(ctx, statement); err != nil {
+				return fmt.Errorf("apply migration %s: %w", name, err)
+			}
 		}
 	}
 	if err := transaction.Commit(); err != nil {

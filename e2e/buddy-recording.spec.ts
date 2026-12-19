@@ -846,9 +846,7 @@ test("[SD-001][SD-002][SD-005][ST-004] sends one voice turn after Space keyup th
     ).toBeVisible();
 
     await expect(
-      page.getByText(
-        "Речь распознаётся на устройстве. Текст диалога передаётся в Groq для генерации ответа. При первом запуске распознавания модель загружается один раз.",
-      ),
+      page.getByText("Buddy готов к разговору."),
     ).toBeVisible();
     await page.locator(".conversation").click();
     const turns: string[] = [];
@@ -1663,7 +1661,7 @@ test("Clipboard API failure does not interrupt the conversation or voice recordi
     await page.keyboard.up("Space");
     await response;
     await page.locator(".message").first().getByRole("button", { name: "Скопировать реплику" }).click();
-    await expect(page.getByRole("status")).toHaveText("Не удалось скопировать реплику.");
+    await expect(page.locator("footer").getByRole("status")).toHaveText("Не удалось скопировать реплику.");
     await expect(page.locator(".message")).toHaveCount(2);
     await page.getByRole("button", { name: "Записать" }).click();
     await expect(page.getByRole("button", { name: "Остановить и отправить" })).toBeVisible();
@@ -1738,6 +1736,11 @@ test("[REV-001][REV-002][REV-003][REV-004][REV-006][REV-008] review runs only on
     await installFakeMicrophones(page);
     await page.evaluate(() => {
       (window as unknown as { __buddyTranscriptOverride: string }).__buddyTranscriptOverride = "I go yesterday";
+    });
+    await page.route("**/v1/replies", async (route) => {
+      const response = await route.fetch();
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      await route.fulfill({ response });
     });
     const reviewRequests: string[] = [];
     page.on("request", (request) => {

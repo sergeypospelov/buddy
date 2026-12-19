@@ -22,7 +22,7 @@ type ErrorCategoryStatistics struct {
 	Category        string  `json:"category"`
 	FindingCount    int     `json:"finding_count"`
 	UserWordCount   int     `json:"user_word_count"`
-	RatePer100Words float64 `json:"rate_per_100_words,omitempty"`
+	RatePer100Words float64 `json:"rate_per_100_words"`
 	RateAvailable   bool    `json:"rate_available"`
 }
 

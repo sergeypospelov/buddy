@@ -539,7 +539,7 @@ test("[WEB-006] Browser without microphone APIs does not start recording or send
   }
 });
 
-test("[WEB-003][ACCT-001][ACCT-003][ACCT-006][ACCT-007][ACCT-008][ACCT-010] Browser account callback restores preferences and clears account state", async () => {
+test("[WEB-003][ACCT-001][ACCT-003][ACCT-006][ACCT-007][ACCT-008][ACCT-009][ACCT-010][HST-001][HST-002][HST-003][HST-004][HST-005][HST-006][HST-007][HST-008][HST-009] Browser account callback restores private history across sessions", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "buddy-browser-e2e-"));
   let server: ChildProcess | undefined;
   let proxy: Awaited<ReturnType<typeof startLocalHTTPSProxy>> | undefined;
@@ -559,6 +559,7 @@ test("[WEB-003][ACCT-001][ACCT-003][ACCT-006][ACCT-007][ACCT-008][ACCT-010] Brow
       ELEVENLABS_API_KEY: sentinels[4],
       DATABASE_URL: sentinels[5],
       BUDDY_BACKEND_CREDENTIAL: sentinels[6],
+      BUDDY_E2E_TRANSCRIPTS: "I mentioned a guitar.|Which instrument did I mention?|I like to practice English",
     });
     const first = await openContext(proxy.origin);
     firstContext = first.context;
@@ -587,6 +588,29 @@ test("[WEB-003][ACCT-001][ACCT-003][ACCT-006][ACCT-007][ACCT-008][ACCT-010] Brow
     await firstPage.getByRole("button", { name: /Alex — бариста/ }).click();
     await expect(firstPage.getByRole("button", { name: /Alex — бариста/ })).toHaveAttribute("aria-pressed", "true");
 
+    await firstPage.getByRole("button", { name: "Записать" }).click();
+    const firstStop = firstPage.getByRole("button", { name: "Остановить и отправить" });
+    await expect(firstStop).toBeVisible();
+    await firstPage.waitForTimeout(500);
+    const firstTurn = firstPage.waitForResponse((response) => new URL(response.url()).pathname === "/v1/turns");
+    await firstStop.click();
+    const firstTurnResponse = await firstTurn;
+    expect(firstTurnResponse.status(), `${await firstTurnResponse.text()}\n${serverLogs.get(server!) ?? ""}`).toBe(200);
+    await expect(firstPage.locator(".message.user")).toHaveCount(1);
+    await expect(firstPage.locator(".message.buddy")).toHaveCount(1);
+    await firstPage.getByRole("button", { name: "Сохранить разговор" }).click();
+    await expect(firstPage.getByRole("dialog", { name: "Сохранение разговора" })).toContainText("исходные аудиозаписи");
+    await firstPage.getByRole("button", { name: "Не сохранять" }).click();
+    expect(await firstPage.evaluate(async () => (await (await fetch("/v1/conversations", { credentials: "same-origin" })).json()).length)).toBe(0);
+    await firstPage.getByRole("button", { name: "Сохранить разговор" }).click();
+    await firstPage.getByRole("button", { name: "Сохранить разговор и записи" }).click();
+    await expect(firstPage.getByText("Разговор и исходные записи сохранены в аккаунте.")).toBeVisible();
+    const savedResource = await firstPage.evaluate(async () => {
+      const list = await (await fetch("/v1/conversations", { credentials: "same-origin" })).json();
+      const conversation = await (await fetch(`/v1/conversations/${list[0].id}`, { credentials: "same-origin" })).json();
+      return { id: conversation.id, messageID: conversation.messages[0].id, title: conversation.title };
+    });
+
     const second = await openContext(proxy.origin);
     secondContext = second.context;
     const secondPage = second.page;
@@ -600,6 +624,31 @@ test("[WEB-003][ACCT-001][ACCT-003][ACCT-006][ACCT-007][ACCT-008][ACCT-010] Brow
     await expect(secondPage.getByText("E2E subject-a", { exact: true })).toBeVisible();
     await expect(secondPage.getByLabel("Уровень речи Buddy")).toHaveValue("advanced");
     await expect(secondPage.getByRole("button", { name: /Alex — бариста/ })).toHaveAttribute("aria-pressed", "true");
+    await secondPage.getByRole("button", { name: savedResource.title, exact: true }).click();
+    await expect(secondPage.locator(".message")).toHaveCount(2);
+    const privateAudio = await secondPage.evaluate(async ({ conversationID, messageID }) => {
+      const response = await fetch(`/v1/conversations/${conversationID}/messages/${messageID}/audio`, { credentials: "same-origin" });
+      return { status: response.status, size: (await response.arrayBuffer()).byteLength };
+    }, { conversationID: savedResource.id, messageID: savedResource.messageID });
+    expect(privateAudio.status).toBe(200);
+    expect(privateAudio.size).toBeGreaterThan(0);
+    const replayAudio = secondPage.waitForResponse((response) => new URL(response.url()).pathname.endsWith(`/messages/${savedResource.messageID}/audio`));
+    await secondPage.getByRole("button", { name: "Прослушать исходную запись" }).click();
+    expect((await replayAudio).status()).toBe(200);
+    const savedTurn = secondPage.waitForResponse((response) => new URL(response.url()).pathname === `/v1/conversations/${savedResource.id}/turns`);
+    await secondPage.getByRole("button", { name: "Записать" }).click();
+    const resumeStop = secondPage.getByRole("button", { name: "Остановить и отправить" });
+    await expect(resumeStop).toBeVisible();
+    await secondPage.waitForTimeout(500);
+    await resumeStop.click();
+    expect((await savedTurn).status()).toBe(200);
+    await expect(secondPage.getByText("You mentioned a guitar.", { exact: true })).toBeVisible();
+    const savedMessageCount = await secondPage.evaluate(async (id) => (await (await fetch(`/v1/conversations/${id}`, { credentials: "same-origin" })).json()).messages.length, savedResource.id);
+    expect(savedMessageCount).toBe(4);
+    await secondPage.getByRole("button", { name: "Записать" }).click();
+    await expect(secondPage.getByRole("button", { name: "Отменить" })).toBeVisible();
+    await secondPage.getByRole("button", { name: "Отменить" }).click();
+    await expect.poll(async () => secondPage.evaluate(async (id) => (await (await fetch(`/v1/conversations/${id}`, { credentials: "same-origin" })).json()).messages.length, savedResource.id)).toBe(4);
     const secondProfile = await secondPage.evaluate(async () => (await fetch("/v1/account", { credentials: "same-origin" })).json());
     expect(secondProfile.id).toBe(firstProfile.id);
     expect(secondProfile.email).toBe("new@example.test");
@@ -620,16 +669,25 @@ test("[WEB-003][ACCT-001][ACCT-003][ACCT-006][ACCT-007][ACCT-008][ACCT-010] Brow
     const thirdProfile = await thirdPage.evaluate(async (owner) => (await fetch(`/v1/account?user_id=${encodeURIComponent(owner)}`, { credentials: "same-origin" })).json(), firstProfile.id);
     expect(thirdProfile.id).not.toBe(firstProfile.id);
     expect(thirdProfile.email).toBe(secondProfile.email);
+    const foreignResources = await thirdPage.evaluate(async ({ conversationID, messageID }) => {
+      const [conversation, audio] = await Promise.all([
+        fetch(`/v1/conversations/${conversationID}`, { credentials: "same-origin" }),
+        fetch(`/v1/conversations/${conversationID}/messages/${messageID}/audio`, { credentials: "same-origin" }),
+      ]);
+      return [conversation.status, audio.status];
+    }, { conversationID: savedResource.id, messageID: savedResource.messageID });
+    expect(foreignResources).toEqual([404, 404]);
 
-    await firstPage.getByRole("button", { name: "Записать" }).click();
-    const stop = firstPage.getByRole("button", { name: "Остановить и отправить" });
-    await expect(stop).toBeVisible();
-    await firstPage.waitForTimeout(500);
-    const firstTurn = firstPage.waitForResponse((response) => new URL(response.url()).pathname === "/v1/turns");
-    await stop.click();
-    const firstTurnResponse = await firstTurn;
-    expect(firstTurnResponse.status(), `${await firstTurnResponse.text()}\n${serverLogs.get(server!) ?? ""}`).toBe(200);
-    await expect(firstPage.locator(".message.user")).toHaveCount(1);
+    secondPage.on("dialog", (dialog) => void dialog.accept());
+    await secondPage.getByRole("button", { name: "Удалить сохранённый разговор" }).click();
+    await expect(secondPage.getByText("Разговор удалён. Доступ к его аудиозаписям отозван.")).toBeVisible();
+    const deletedResources = await firstPage.evaluate(async ({ conversationID, messageID }) => {
+      const list = await (await fetch("/v1/conversations", { credentials: "same-origin" })).json();
+      const audio = await fetch(`/v1/conversations/${conversationID}/messages/${messageID}/audio`, { credentials: "same-origin" });
+      return { listed: list.some((item: { id: string }) => item.id === conversationID), audioStatus: audio.status };
+    }, { conversationID: savedResource.id, messageID: savedResource.messageID });
+    expect(deletedResources).toEqual({ listed: false, audioStatus: 404 });
+    await firstPage.getByRole("button", { name: "Новый разговор" }).click();
 
     await firstPage.route("**/v1/account/settings", (route) => route.fulfill({ status: 401, body: "unauthorized" }));
     await firstPage.route("**/v1/account", async (route) => {
@@ -669,6 +727,162 @@ test("[WEB-003][ACCT-001][ACCT-003][ACCT-006][ACCT-007][ACCT-008][ACCT-010] Brow
     await secondContext?.close();
     await thirdContext?.close();
     await proxy?.close();
+    await stopProcess(server);
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+test("[MEM-001][MEM-002][MEM-003][MEM-004][MEM-005][MEM-006][MEM-007] Explicit memory is editable, optional, and account scoped", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "buddy-memory-e2e-"));
+  let server: ChildProcess | undefined;
+  let proxy: Awaited<ReturnType<typeof startLocalHTTPSProxy>> | undefined;
+  let firstContext: BrowserContext | undefined;
+  let secondContext: BrowserContext | undefined;
+  try {
+    proxy = await startLocalHTTPSProxy(scratch);
+    server = await startGo(scratch, proxy.origin, { BUDDY_E2E_AUTH: "1", BUDDY_E2E_TRANSCRIPTS: "I enjoy hiking|Suggest a topic|Suggest a topic|Suggest a topic|Suggest a topic|Suggest a topic" });
+    const first = await openContext(proxy.origin);
+    firstContext = first.context;
+    await firstContext.addCookies([{ name: "buddy_e2e_subject", value: "memory-owner-a", url: proxy.origin }]);
+    await first.page.getByRole("button", { name: "Войти" }).click();
+    await expect(first.page.getByText("E2E memory-owner-a", { exact: true })).toBeVisible();
+    const memoryToggle = first.page.getByLabel("Запоминать явно сообщённые факты и предпочтения");
+    await expect(memoryToggle).not.toBeChecked();
+    const enableMemory = first.page.waitForResponse((response) => new URL(response.url()).pathname === "/v1/memory" && response.request().method() === "PUT");
+    await memoryToggle.click();
+    const memorySettingResponse = await enableMemory;
+    expect(memorySettingResponse.status(), await memorySettingResponse.text()).toBe(200);
+    await expect(memoryToggle).toBeChecked();
+
+    const record = async (page: Page) => {
+      const responsePromise = page.waitForResponse((response) => new URL(response.url()).pathname === "/v1/turns");
+      await page.getByRole("button", { name: "Записать" }).click();
+      const stop = page.getByRole("button", { name: "Остановить и отправить" });
+      await expect(stop).toBeVisible();
+      await page.waitForTimeout(500);
+      await stop.click();
+      expect((await responsePromise).status()).toBe(200);
+    };
+    await record(first.page);
+    await expect(first.page.locator(".memory-fact strong")).toHaveText("enjoy hiking");
+    const storedMemory = await first.page.evaluate(async () => (await fetch("/v1/memory", { credentials: "same-origin" })).json());
+    expect(storedMemory).toMatchObject({ enabled: true, facts: [{ value: "enjoy hiking", source_quote: "I enjoy hiking" }] });
+    await first.page.getByRole("button", { name: "Новый разговор" }).click();
+    await record(first.page);
+    await expect(first.page.locator(".message.user").last()).toContainText("Suggest a topic");
+    await expect(first.page.locator(".message.buddy").last().getByText("Let's talk about hiking.", { exact: true })).toBeVisible();
+
+    const disableMemory = first.page.waitForResponse((response) => new URL(response.url()).pathname === "/v1/memory" && response.request().method() === "PUT");
+    await memoryToggle.click();
+    const memoryDisableResponse = await disableMemory;
+    expect(memoryDisableResponse.status(), await memoryDisableResponse.text()).toBe(200);
+    await expect(memoryToggle).not.toBeChecked();
+    await first.page.getByRole("button", { name: "Новый разговор" }).click();
+    await record(first.page);
+    await expect(first.page.locator(".message.buddy").last()).not.toContainText("hiking");
+
+    const reenableMemory = first.page.waitForResponse((response) => new URL(response.url()).pathname === "/v1/memory" && response.request().method() === "PUT");
+    await memoryToggle.click();
+    const memoryReenableResponse = await reenableMemory;
+    expect(memoryReenableResponse.status(), await memoryReenableResponse.text()).toBe(200);
+    await expect(memoryToggle).toBeChecked();
+    first.page.on("dialog", (dialog) => void dialog.accept("enjoy cycling"));
+    await first.page.getByRole("button", { name: "Исправить" }).click();
+    await expect(first.page.locator(".memory-fact strong")).toHaveText("enjoy cycling");
+    await first.page.getByRole("button", { name: "Новый разговор" }).click();
+    await record(first.page);
+    await expect(first.page.locator(".message.buddy").last().getByText("Let's talk about cycling.", { exact: true })).toBeVisible();
+
+    await first.page.getByRole("button", { name: "Удалить", exact: true }).click();
+    await expect(first.page.locator(".memory-fact")).toHaveCount(0);
+    await first.page.getByRole("button", { name: "Новый разговор" }).click();
+    await record(first.page);
+    await expect(first.page.locator(".message.buddy").last()).not.toContainText("cycling");
+
+    const second = await openContext(proxy.origin);
+    secondContext = second.context;
+    await secondContext.addCookies([{ name: "buddy_e2e_subject", value: "memory-owner-b", url: proxy.origin }]);
+    await second.page.getByRole("button", { name: "Войти" }).click();
+    await expect(second.page.getByText("E2E memory-owner-b", { exact: true })).toBeVisible();
+    await expect(second.page.locator(".memory-fact")).toHaveCount(0);
+    await record(second.page);
+    await expect(second.page.locator(".message.buddy").last()).not.toContainText("hiking");
+  } finally {
+    await firstContext?.close();
+    await secondContext?.close();
+    await proxy?.close();
+    await stopProcess(server);
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+test("[RES-001][RES-002][RES-003][RES-004][RES-005][RES-006][RES-007] Error statistics are saved, current, and owner scoped", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "buddy-statistics-e2e-"));
+  let server: ChildProcess | undefined;
+  let proxy: Awaited<ReturnType<typeof startLocalHTTPSProxy>> | undefined;
+  const contexts: BrowserContext[] = [];
+  try {
+    proxy = await startLocalHTTPSProxy(scratch);
+    server = await startGo(scratch, proxy.origin, { BUDDY_E2E_AUTH: "1" });
+    const signedIn = async (subject: string) => {
+      const opened = await openContext(proxy!.origin);
+      contexts.push(opened.context);
+      await opened.context.addCookies([{ name: "buddy_e2e_subject", value: subject, url: proxy!.origin }]);
+      await opened.page.getByRole("button", { name: "Войти" }).click();
+      await expect(opened.page.getByText(`E2E ${subject}`, { exact: true })).toBeVisible();
+      return opened.page;
+    };
+    const firstPage = await signedIn("statistics-owner-a");
+    const secondPage = await signedIn("statistics-owner-a");
+    const otherPage = await signedIn("statistics-owner-b");
+    const createReviewed = async (page: Page) => page.evaluate(async () => {
+      const csrf = decodeURIComponent(document.cookie.split(";").map((part) => part.trim()).find((part) => part.startsWith("buddy_csrf="))?.slice("buddy_csrf=".length) ?? "");
+      const saved = await fetch("/v1/conversations", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json", "X-Buddy-CSRF": csrf }, body: JSON.stringify({ title: "I go yesterday", turns: [{ role: "user", text: "I go yesterday", audio_base64: "dGVzdA==" }, { role: "buddy", text: "Tell me more." }] }) });
+      if (!saved.ok) throw new Error(`save failed: ${saved.status}`);
+      const conversation = await saved.json();
+      const review = await fetch(`/v1/conversations/${conversation.id}/review`, { method: "POST", credentials: "same-origin", headers: { "X-Buddy-CSRF": csrf } });
+      if (!review.ok) throw new Error(`review failed: ${review.status}`);
+      return { id: conversation.id, review: await review.json() };
+    });
+    const first = await createReviewed(firstPage);
+    const second = await createReviewed(secondPage);
+    await createReviewed(otherPage);
+    const ownStatistics = await firstPage.evaluate(async () => (await fetch("/v1/statistics/errors", { credentials: "same-origin" })).json());
+    const tense = ownStatistics.find((item: { category: string }) => item.category === "tense_consistency");
+    expect(tense).toMatchObject({ finding_count: 2, user_word_count: 6, rate_available: true, rate_per_100_words: 100 / 3 });
+    const ownSources = await firstPage.evaluate(async () => (await fetch("/v1/statistics/errors/tense_consistency/sources", { credentials: "same-origin" })).json());
+    expect(ownSources).toHaveLength(2);
+    expect(ownSources.every((source: { conversation_id: string }) => source.conversation_id !== "")).toBe(true);
+    const foreignStats = await otherPage.evaluate(async () => (await fetch("/v1/statistics/errors", { credentials: "same-origin" })).json());
+    expect(foreignStats.find((item: { category: string }) => item.category === "tense_consistency").finding_count).toBe(1);
+
+    await firstPage.evaluate(async (id) => {
+      const csrf = decodeURIComponent(document.cookie.split(";").map((part) => part.trim()).find((part) => part.startsWith("buddy_csrf="))?.slice("buddy_csrf=".length) ?? "");
+      const response = await fetch(`/v1/conversations/${id}/review`, { method: "POST", credentials: "same-origin", headers: { "X-Buddy-CSRF": csrf } });
+      if (!response.ok) throw new Error(`review refresh failed: ${response.status}`);
+    }, first.id);
+    const afterReview = await firstPage.evaluate(async () => (await fetch("/v1/statistics/errors", { credentials: "same-origin" })).json());
+    expect(afterReview.find((item: { category: string }) => item.category === "tense_consistency").finding_count).toBe(2);
+
+    await firstPage.reload();
+    await expect(firstPage.getByText("E2E statistics-owner-a", { exact: true })).toBeVisible();
+    await firstPage.getByRole("button", { name: "tense_consistency", exact: true }).click();
+    await expect(firstPage.locator(".error-sources")).toContainText("I go yesterday");
+    await firstPage.locator(".error-sources").getByRole("button", { name: "I go yesterday", exact: true }).first().click();
+    await expect(firstPage.locator(".message.user").filter({ hasText: "I go yesterday" })).toBeVisible();
+
+    await secondPage.evaluate(async (id) => {
+      const csrf = decodeURIComponent(document.cookie.split(";").map((part) => part.trim()).find((part) => part.startsWith("buddy_csrf="))?.slice("buddy_csrf=".length) ?? "");
+      const response = await fetch(`/v1/conversations/${id}`, { method: "DELETE", credentials: "same-origin", headers: { "X-Buddy-CSRF": csrf } });
+      if (!response.ok) throw new Error(`delete failed: ${response.status}`);
+    }, second.id);
+    const afterDelete = await firstPage.evaluate(async () => (await fetch("/v1/statistics/errors", { credentials: "same-origin" })).json());
+    expect(afterDelete.find((item: { category: string }) => item.category === "tense_consistency").finding_count).toBe(1);
+    const sourcesAfterDelete = await firstPage.evaluate(async () => (await fetch("/v1/statistics/errors/tense_consistency/sources", { credentials: "same-origin" })).json());
+    expect(sourcesAfterDelete).toHaveLength(1);
+  } finally {
+    await Promise.allSettled(contexts.map((context) => context.close()));
+    await proxy?.close().catch(() => undefined);
     await stopProcess(server);
     await rm(scratch, { recursive: true, force: true });
   }

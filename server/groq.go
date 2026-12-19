@@ -224,6 +224,10 @@ func (g *Groq) TranscribeWords(ctx context.Context, audio []byte) (WordTranscrip
 }
 
 func (g *Groq) Reply(ctx context.Context, history []DialogueMessage, transcript, level, partnerID string) (string, error) {
+	return g.ReplyWithMemory(ctx, history, transcript, level, partnerID, nil)
+}
+
+func (g *Groq) ReplyWithMemory(ctx context.Context, history []DialogueMessage, transcript, level, partnerID string, memory []MemoryFact) (string, error) {
 	type chatMessage struct {
 		Role    string `json:"role"`
 		Content string `json:"content"`
@@ -237,6 +241,18 @@ func (g *Groq) Reply(ctx context.Context, history []DialogueMessage, transcript,
 		systemPrompt += " Use varied, precise vocabulary and richer, more complex sentence structures while remaining clear and natural."
 	} else {
 		systemPrompt += " Use short, clear sentences and common everyday words. Keep the reply brief."
+	}
+	if len(memory) > 0 {
+		var facts []string
+		for _, fact := range memory {
+			value := strings.TrimSpace(fact.Value)
+			if value != "" && len(value) <= 500 {
+				facts = append(facts, value)
+			}
+		}
+		if len(facts) > 0 {
+			systemPrompt += " Use these explicit user preferences only when relevant to the conversation; do not infer additional personal facts: " + strings.Join(facts, "; ") + "."
+		}
 	}
 	messages := []chatMessage{{Role: "system", Content: systemPrompt}}
 	for _, message := range history {

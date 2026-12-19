@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -105,14 +106,62 @@ func runtimeMux(webDir string, ai TurnAI, synthesizer SpeechSynthesizer) (http.H
 		_ = store.Close()
 		return nil, nil, err
 	}
-	return handler, func() { _ = store.Close() }, nil
+	cleanupAudio, audioErr := configuredPrivateAudioStore()
+	if audioErr != nil {
+		_ = store.Close()
+		return nil, nil, fmt.Errorf("configure audio cleanup: %w", audioErr)
+	}
+	cleanupContext, stopCleanup := context.WithCancel(context.Background())
+	cleanupDone := make(chan struct{})
+	workspace := store.Workspace().(*PostgresWorkspaceStore)
+	go func() {
+		defer close(cleanupDone)
+		ticker := time.NewTicker(time.Minute)
+		defer ticker.Stop()
+		for {
+			ctx, cancel := context.WithTimeout(cleanupContext, 30*time.Second)
+			_ = workspace.ProcessAudioCleanup(ctx, cleanupAudio)
+			cancel()
+			select {
+			case <-cleanupContext.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+	return handler, func() { stopCleanup(); <-cleanupDone; _ = store.Close() }, nil
 }
 
 func runtimeMuxWithAuth(webDir string, ai TurnAI, synthesizer SpeechSynthesizer, auth *AuthService) (http.Handler, *http.ServeMux, error) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", handleHealth)
 	mux.Handle("/v1/partners", methodHandler(http.MethodGet, newPartnersHandler()))
-	mux.Handle("/v1/turns", methodHandler(http.MethodPost, newTurnHandler(ai)))
+	var workspace WorkspaceStore
+	var privateAudio PrivateAudioStore
+	var principalAuth PrincipalAuthenticator
+	if auth != nil {
+		principalAuth = auth
+		if provider, ok := auth.Store.(interface{ Workspace() WorkspaceStore }); ok {
+			workspace = provider.Workspace()
+			if workspace != nil {
+				var audioErr error
+				if testAudio, ok := auth.Store.(interface{ TestPrivateAudioStore() PrivateAudioStore }); ok {
+					privateAudio = testAudio.TestPrivateAudioStore()
+				} else {
+					privateAudio, audioErr = configuredPrivateAudioStore()
+				}
+				if audioErr != nil {
+					return nil, nil, fmt.Errorf("configure private audio storage: %w", audioErr)
+				}
+				registerWorkspaceRoutes(mux, auth, workspace, privateAudio, ai)
+			}
+		}
+	}
+	turnHandler := newTurnHandlerWithWorkspace(ai, workspace)
+	if principalAuth != nil {
+		turnHandler = optionalPrincipalHandler(principalAuth, turnHandler)
+	}
+	mux.Handle("/v1/turns", methodHandler(http.MethodPost, turnHandler))
 	mux.Handle("/v1/replies", methodHandler(http.MethodPost, newReplyHandler(ai)))
 	mux.Handle("/v1/reviews", methodHandler(http.MethodPost, newReviewHandler(asReviewGenerator(ai))))
 	mux.Handle("/v1/reviews/words", methodHandler(http.MethodPost, newWordFeedbackHandler(asWordTranscriber(ai))))
@@ -127,6 +176,21 @@ func runtimeMuxWithAuth(webDir string, ai TurnAI, synthesizer SpeechSynthesizer,
 		registerE2EAuthRoutes(mux, auth.OIDC)
 	}
 	return mux, mux, nil
+}
+
+func configuredPrivateAudioStore() (PrivateAudioStore, error) {
+	endpoint := os.Getenv("BUDDY_AUDIO_S3_ENDPOINT")
+	if endpoint != "" {
+		return NewS3PrivateAudioStore(endpoint, os.Getenv("BUDDY_AUDIO_S3_BUCKET"), os.Getenv("BUDDY_AUDIO_S3_REGION"), os.Getenv("BUDDY_AUDIO_S3_ACCESS_KEY"), os.Getenv("BUDDY_AUDIO_S3_SECRET_KEY"))
+	}
+	if strings.EqualFold(os.Getenv("BUDDY_ENV"), "production") {
+		return nil, fmt.Errorf("BUDDY_AUDIO_S3_ENDPOINT and bucket credentials are required in production")
+	}
+	root := os.Getenv("BUDDY_AUDIO_DIR")
+	if root == "" {
+		root = "./data/audio"
+	}
+	return NewFileAudioStore(root)
 }
 
 func asReviewGenerator(ai TurnAI) ReviewGenerator {

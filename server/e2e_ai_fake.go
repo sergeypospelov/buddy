@@ -39,6 +39,8 @@ type e2eAccountStore struct {
 	identities   map[string]string
 	accounts     map[string]Account
 	sessions     map[string]BuddySession
+	workspace    *e2eWorkspaceStore
+	audio        *e2ePrivateAudioStore
 }
 
 func newE2EAccountStore() *e2eAccountStore {
@@ -47,8 +49,13 @@ func newE2EAccountStore() *e2eAccountStore {
 		identities:   make(map[string]string),
 		accounts:     make(map[string]Account),
 		sessions:     make(map[string]BuddySession),
+		workspace:    newE2EWorkspaceStore(),
+		audio:        &e2ePrivateAudioStore{items: map[string][]byte{}},
 	}
 }
+
+func (s *e2eAccountStore) Workspace() WorkspaceStore                { return s.workspace }
+func (s *e2eAccountStore) TestPrivateAudioStore() PrivateAudioStore { return s.audio }
 
 func (s *e2eAccountStore) SaveAuthTransaction(_ context.Context, transaction AuthTransaction) error {
 	s.mu.Lock()
@@ -144,7 +151,7 @@ func (s *e2eAccountStore) UpdateAccountSettings(_ context.Context, id, difficult
 
 type e2eOIDCTransaction struct {
 	clientID, redirectURI, nonce, challenge string
-	subject, email, displayName            string
+	subject, email, displayName             string
 	used                                    bool
 }
 
@@ -330,6 +337,17 @@ func (ai *e2eFakeAI) Transcribe(_ context.Context, audio []byte) (string, error)
 	if ai.empty {
 		return "", nil
 	}
+	if transcript := os.Getenv("BUDDY_E2E_TRANSCRIPT"); transcript != "" {
+		return transcript, nil
+	}
+	if sequence := strings.Split(os.Getenv("BUDDY_E2E_TRANSCRIPTS"), "|"); len(sequence) > 0 && sequence[0] != "" {
+		ai.attempt++
+		index := ai.attempt - 1
+		if index >= len(sequence) {
+			index = len(sequence) - 1
+		}
+		return sequence[index], nil
+	}
 	return "I like to practice English", nil
 }
 
@@ -384,6 +402,13 @@ func (ai *e2eFakeAI) Reply(_ context.Context, history []DialogueMessage, transcr
 			return "We can practise saying, ‘I'd like a coffee, please.’ What would you like to order?", nil
 		}
 	}
+	if strings.Contains(strings.ToLower(transcript), "instrument") {
+		for _, message := range history {
+			if strings.Contains(strings.ToLower(message.Text), "guitar") {
+				return "You mentioned a guitar.", nil
+			}
+		}
+	}
 	if level == "advanced" {
 		return "That's a fascinating way to develop your English fluency.", nil
 	}
@@ -393,6 +418,21 @@ func (ai *e2eFakeAI) Reply(_ context.Context, history []DialogueMessage, transcr
 		return "I remember your English practice.", nil
 	}
 	return "That sounds great!", nil
+}
+
+func (ai *e2eFakeAI) ReplyWithMemory(ctx context.Context, history []DialogueMessage, transcript, level, partnerID string, facts []MemoryFact) (string, error) {
+	if strings.Contains(strings.ToLower(transcript), "topic") {
+		for _, fact := range facts {
+			value := strings.ToLower(fact.Value)
+			if strings.Contains(value, "hiking") {
+				return "Let's talk about hiking.", nil
+			}
+			if strings.Contains(value, "cycling") {
+				return "Let's talk about cycling.", nil
+			}
+		}
+	}
+	return ai.Reply(ctx, history, transcript, level, partnerID)
 }
 
 func (ai *e2eFakeAI) Review(_ context.Context, turns []ReviewTurn) (ConversationReview, error) {

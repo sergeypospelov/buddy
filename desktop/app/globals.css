@@ -72,6 +72,20 @@ select { max-width: 240px; border: 1px solid #c9c4b8; border-radius: 8px; paddin
 .practice-panel button { margin: 6px 8px 6px 0; }
 .practice-feedback { border-top: 1px solid #d5d9f2; margin-top: 14px; padding-top: 10px; }
 .practice-feedback h3 { margin-bottom: 6px; }
+.private-panel { margin: 14px 0; padding: 18px; border: 1px solid #d5d0c4; border-radius: 12px; background: #fffefa; }
+.private-panel h2 { margin: 0 0 12px; font-size: 17px; }
+.private-panel p { margin: 8px 0; color: #625f57; line-height: 1.45; }
+.private-panel ul { display: grid; gap: 8px; padding-left: 20px; }
+.private-panel li { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.private-panel li button, .memory-fact button, .error-sources button { padding: 7px 11px; font-size: 13px; }
+.private-panel label { display: flex; align-items: center; gap: 8px; }
+.memory-fact { padding: 10px 0; border-top: 1px solid #e6e2d9; }
+.memory-fact blockquote { margin: 7px 0; color: #625f57; }
+.private-panel table { width: 100%; border-collapse: collapse; text-align: left; }
+.private-panel th, .private-panel td { padding: 8px; border-bottom: 1px solid #e6e2d9; }
+.private-panel th button, .error-sources li button { padding: 6px 9px; }
+.save-disclosure { border-color: #3e5b4b; box-shadow: 0 12px 40px #24231f20; }
+.source-highlight { outline: 3px solid #d27b38; outline-offset: 7px; transition: outline-color 1.5s ease; }
 .review-assessment { padding-top: 18px; border-top: 1px solid #e6e2d9; }
 .assessment-criteria { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .assessment-criterion { padding: 14px; border: 1px solid #e6e2d9; border-radius: 10px; }

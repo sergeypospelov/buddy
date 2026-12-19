@@ -26,6 +26,10 @@ type TurnAI interface {
 	Reply(context.Context, []DialogueMessage, string, string, string) (string, error)
 }
 
+type MemoryAwareTurnAI interface {
+	ReplyWithMemory(context.Context, []DialogueMessage, string, string, string, []MemoryFact) (string, error)
+}
+
 type turnHistoryObserver interface {
 	turnHistory() string
 }
@@ -38,6 +42,10 @@ type turnError struct {
 func (e turnError) Error() string { return e.code }
 
 func newTurnHandler(ai TurnAI) http.Handler {
+	return newTurnHandlerWithWorkspace(ai, nil)
+}
+
+func newTurnHandlerWithWorkspace(ai TurnAI, workspace WorkspaceStore) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		audio, history, level, partnerID, err := parseTurn(r)
 		if err != nil {
@@ -62,7 +70,25 @@ func newTurnHandler(ai TurnAI) http.Handler {
 			writeTurnError(w, turnError{"invalid_transcript", http.StatusUnprocessableEntity})
 			return
 		}
-		reply, err := ai.Reply(r.Context(), history, transcript, level, partnerID)
+		var principal Principal
+		facts := []MemoryFact{}
+		if workspace != nil {
+			if authenticated, ok := verifiedPrincipalFromRequest(r); ok {
+				principal = authenticated
+				if state, memoryErr := workspace.Memory(r.Context(), principal.AccountID); memoryErr == nil && state.Enabled {
+					for _, candidate := range extractExplicitMemoryFacts(transcript) {
+						_, _ = workspace.UpsertMemoryFact(r.Context(), principal.AccountID, candidate.Value, candidate.Quote, transcript)
+					}
+					facts = memoryForPrincipal(r.Context(), workspace, principal.AccountID)
+				}
+			}
+		}
+		var reply string
+		if memoryAI, ok := ai.(MemoryAwareTurnAI); ok && principal.AccountID != "" {
+			reply, err = memoryAI.ReplyWithMemory(r.Context(), history, transcript, level, partnerID, facts)
+		} else {
+			reply, err = ai.Reply(r.Context(), history, transcript, level, partnerID)
+		}
 		if err != nil {
 			writeTurnError(w, mapAIError(err))
 			return

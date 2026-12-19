@@ -9,7 +9,7 @@ type Message = DialogueMessage & { id: string; partnerId?: string };
 type Status = 'ready' | 'recording' | 'waiting';
 type SpeechLevel = 'simple' | 'advanced';
 type FailedReply = { transcript: string; history: DialogueMessage[]; level: SpeechLevel; partnerId: string };
-type FailedRemoteTurn = { audio: Blob; history: DialogueMessage[]; level: SpeechLevel; partnerId: string; messageId: string };
+type FailedRemoteTurn = { audio: Blob; history: DialogueMessage[]; level: SpeechLevel; partnerId: string; messageId: string; conversationId?: string };
 type Partner = { id: string; name: string; description: string; avatar: string };
 type AudioInput = Pick<MediaDeviceInfo, 'deviceId' | 'label'>;
 type ReviewTurn = { message_id: string; role: 'user' | 'buddy'; text: string };
@@ -57,6 +57,10 @@ type AccountView = {
   response_difficulty: SpeechLevel;
   conversation_partner: string;
 };
+type SavedConversation = { id: string; title: string; updated_at: string; messages?: { id: string; role: 'user' | 'buddy'; text: string; has_audio?: boolean }[] };
+type MemoryFact = { id: string; value: string; source_quote: string };
+type ErrorStatistic = { category: string; finding_count: number; user_word_count: number; rate_per_100_words: number; rate_available: boolean };
+type ErrorSource = { category: string; finding_id: string; conversation_id: string; source_message_id: string; quote: string };
 
 declare global {
   interface Window {
@@ -150,6 +154,16 @@ export default function Home() {
   const [accountReady, setAccountReady] = useState(false);
   const [accountStatus, setAccountStatus] = useState<'loading' | 'signed-out' | 'signing-in' | 'signed-in'>('loading');
   const [accountNotice, setAccountNotice] = useState('');
+  const [savedConversations, setSavedConversations] = useState<SavedConversation[]>([]);
+  const [savedConversationID, setSavedConversationID] = useState<string | null>(null);
+  const savedConversationRef = useRef<string | null>(null);
+  const [saveDisclosureOpen, setSaveDisclosureOpen] = useState(false);
+  const [memoryEnabled, setMemoryEnabled] = useState(false);
+  const [memoryFacts, setMemoryFacts] = useState<MemoryFact[]>([]);
+  const [memoryNotice, setMemoryNotice] = useState('');
+  const [errorStatistics, setErrorStatistics] = useState<ErrorStatistic[]>([]);
+  const [errorSources, setErrorSources] = useState<ErrorSource[]>([]);
+  const [selectedErrorCategory, setSelectedErrorCategory] = useState('');
   const [browserMicRecovery, setBrowserMicRecovery] = useState(false);
   const [suggestedQuestion, setSuggestedQuestion] = useState('');
   const [micOpen, setMicOpen] = useState(false);
@@ -195,8 +209,10 @@ export default function Home() {
   const recordingHistory = useRef<DialogueMessage[]>([]);
   const finalized = useRef(false);
   const activeAccountID = useRef<string | null>(null);
+  const privateDataRefreshToken = useRef(0);
 
   const clearAccountConversation = () => {
+    privateDataRefreshToken.current += 1;
     setMessages([]);
     setReview(null);
     setReviewLoading(false);
@@ -216,6 +232,14 @@ export default function Home() {
     speechBuffers.current.clear();
     sourceAudioBuffers.current.clear();
     sourceAudio.current.clear();
+    setSavedConversations([]);
+    setSavedConversationID(null);
+    savedConversationRef.current = null;
+    setMemoryEnabled(false);
+    setMemoryFacts([]);
+    setErrorStatistics([]);
+    setErrorSources([]);
+    setSaveDisclosureOpen(false);
     pendingRecordedAudio.current = null;
     setSpeechPlayingId(null);
     setSpeechPendingId(null);
@@ -554,16 +578,24 @@ export default function Home() {
       body.append('history', JSON.stringify(turn.history));
       body.append('level', turn.level);
       body.append('partner_id', turn.partnerId);
-      const response = await fetch('/v1/turns', { method: 'POST', body, credentials: 'same-origin' });
+      const savedID = turn.conversationId ?? savedConversationRef.current;
+      const response = await fetch(savedID ? `/v1/conversations/${encodeURIComponent(savedID)}/turns` : '/v1/turns', { method: 'POST', body, credentials: 'same-origin', ...(savedID ? { headers: { 'X-Buddy-CSRF': readCookie('buddy_csrf') } } : {}) });
       if (!response.ok) throw new Error('remote turn failed');
-      const result = await response.json() as { transcript: string; reply: string };
+      const result = await response.json() as { transcript: string; reply: string; messages?: { id: string; role: 'user' | 'buddy'; text: string }[] };
       const transcript = result.transcript?.trim();
       const reply = result.reply?.trim();
       if (!transcript || !reply) throw new Error('remote turn response incomplete');
+      const savedUser = result.messages?.find((message) => message.role === 'user');
+      const savedBuddy = result.messages?.find((message) => message.role === 'buddy');
+      if (savedUser) {
+        sourceAudio.current.delete(turn.messageId);
+        sourceAudio.current.set(savedUser.id, turn.audio);
+      }
       setMessages((current) => [
-        ...current.map((message) => message.id === turn.messageId && message.role === 'user' ? { ...message, text: transcript } : message),
-        { id: createMessageId(), role: 'buddy', text: reply, partnerId: turn.partnerId },
+        ...current.map((message) => message.id === turn.messageId && message.role === 'user' ? { ...message, id: savedUser?.id ?? message.id, text: transcript } : message),
+        { id: savedBuddy?.id ?? createMessageId(), role: 'buddy', text: reply, partnerId: turn.partnerId },
       ]);
+      if (account) void refreshPrivateData();
       setFailedRemoteTurn(null);
       setFailedReply(null);
       setTranscriptionFailed(false);
@@ -606,13 +638,13 @@ export default function Home() {
     if (audio?.size) sourceAudio.current.set(messageId, audio);
     setMessages((current) => [...current, { id: messageId, role: 'user', text }]);
     setNotice('Buddy готовит ответ…');
-    if (window.location.protocol === 'https:') {
+    if (window.location.protocol === 'https:' || savedConversationRef.current) {
       if (!audio?.size) {
         setStatus('ready');
         setNotice('Исходная запись недоступна для отправки на HTTPS-бэкенд. Запишите реплику заново.');
         return;
       }
-      const turn = { audio, history, level: recordingLevel.current, partnerId: recordingPartnerId.current, messageId };
+      const turn = { audio, history, level: recordingLevel.current, partnerId: recordingPartnerId.current, messageId, conversationId: savedConversationRef.current ?? undefined };
       setFailedRemoteTurn(turn);
       void sendRemoteTurn(turn);
       return;
@@ -631,13 +663,15 @@ export default function Home() {
     setReviewError('');
     try {
       const turns: ReviewTurn[] = messages.map(({ id, role, text }) => ({ message_id: id, role, text }));
-      const response = await fetch('/v1/reviews', {
+      const savedID = savedConversationRef.current;
+      const response = await fetch(savedID ? `/v1/conversations/${encodeURIComponent(savedID)}/review` : '/v1/reviews', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ turns }),
+        headers: savedID ? { 'X-Buddy-CSRF': readCookie('buddy_csrf') } : { 'Content-Type': 'application/json' },
+        ...(savedID ? {} : { body: JSON.stringify({ turns }) }),
       });
       if (!response.ok) throw new Error('review generation failed');
       setReview(await response.json() as Review);
+      if (savedID) void refreshPrivateData();
       setNotice('Итоговый разбор готов.');
     } catch {
       setReviewError('Не удалось получить разбор. Разговор сохранён — попробуйте ещё раз.');
@@ -801,6 +835,8 @@ export default function Home() {
     setPractice(null);
     setSpeechErrors({});
     setMessages([]);
+    setSavedConversationID(null);
+    savedConversationRef.current = null;
     setReview(null);
     setReviewError('');
     setFailedReply(null);
@@ -982,7 +1018,7 @@ export default function Home() {
         if (browserMode) {
           const history = recordingHistory.current.map(({ role, text }) => ({ role, text }));
           const messageId = createMessageId();
-          const turn: FailedRemoteTurn = { audio: audioBlob, history, level: recordingLevel.current, partnerId: recordingPartnerId.current, messageId };
+          const turn: FailedRemoteTurn = { audio: audioBlob, history, level: recordingLevel.current, partnerId: recordingPartnerId.current, messageId, conversationId: savedConversationRef.current ?? undefined };
           sourceAudio.current.set(messageId, audioBlob);
           setReview(null);
           setReviewError('');
@@ -1055,7 +1091,165 @@ export default function Home() {
     setAccountReady(true);
     setAccountStatus('signed-in');
     setAccountNotice('');
+    void refreshPrivateData();
     return restored;
+  };
+
+  const refreshPrivateData = async () => {
+    if (!activeAccountID.current) return;
+    const token = ++privateDataRefreshToken.current;
+    try {
+      const [conversationsResponse, memoryResponse, statsResponse] = await Promise.all([
+        fetch('/v1/conversations', { credentials: 'same-origin', cache: 'no-store' }),
+        fetch('/v1/memory', { credentials: 'same-origin', cache: 'no-store' }),
+        fetch('/v1/statistics/errors', { credentials: 'same-origin', cache: 'no-store' }),
+      ]);
+      if (token !== privateDataRefreshToken.current || !activeAccountID.current) return;
+      if (conversationsResponse.ok) setSavedConversations(await conversationsResponse.json() as SavedConversation[]);
+      if (memoryResponse.ok) {
+        const state = await memoryResponse.json() as { enabled: boolean; facts: MemoryFact[] };
+        setMemoryEnabled(state.enabled);
+        setMemoryFacts(state.facts ?? []);
+      }
+      if (statsResponse.ok) setErrorStatistics(await statsResponse.json() as ErrorStatistic[]);
+    } catch {
+      setMemoryNotice('Не удалось обновить сохранённые данные. Проверьте подключение и повторите попытку.');
+    }
+  };
+
+  const saveConversation = async () => {
+    if (!account || !accountReady || messages.length < 2) return;
+    try {
+      const turns = await Promise.all(messages.map(async (message) => {
+        if (message.role !== 'user') return { role: message.role, text: message.text };
+        const recording = sourceAudio.current.get(message.id);
+        if (!recording) throw new Error('missing source recording');
+        const encoded = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onerror = () => reject(new Error('recording read failed'));
+          reader.onload = () => resolve(String(reader.result).split(',')[1] ?? '');
+          reader.readAsDataURL(recording);
+        });
+        return { role: message.role, text: message.text, audio_base64: encoded };
+      }));
+      const response = await fetch('/v1/conversations', {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', 'X-Buddy-CSRF': readCookie('buddy_csrf') },
+        body: JSON.stringify({ title: messages.find((message) => message.role === 'user')?.text.slice(0, 80) ?? 'Разговор с Buddy', turns }),
+      });
+      if (!response.ok) throw new Error('conversation save failed');
+      const saved = await response.json() as SavedConversation;
+      const serverMessages = saved.messages ?? [];
+      const nextMessages = messages.map((message, index) => {
+        const savedMessage = serverMessages[index];
+        if (!savedMessage) return message;
+        if (message.role === 'user') {
+          const audio = sourceAudio.current.get(message.id);
+          sourceAudio.current.delete(message.id);
+          if (audio) sourceAudio.current.set(savedMessage.id, audio);
+        }
+        return { ...message, id: savedMessage.id };
+      });
+      setMessages(nextMessages);
+      setSavedConversationID(saved.id);
+      savedConversationRef.current = saved.id;
+      setSaveDisclosureOpen(false);
+      setNotice('Разговор и исходные записи сохранены в аккаунте.');
+      await refreshPrivateData();
+    } catch {
+      setNotice('Не удалось сохранить разговор и исходные записи. Проверьте подключение и попробуйте ещё раз.');
+    }
+  };
+
+  const openSavedConversation = async (id: string) => {
+    try {
+      const response = await fetch(`/v1/conversations/${encodeURIComponent(id)}`, { credentials: 'same-origin', cache: 'no-store' });
+      if (!response.ok) throw new Error('conversation unavailable');
+      const saved = await response.json() as SavedConversation;
+      setMessages((saved.messages ?? []).map((message) => ({ id: message.id, role: message.role, text: message.text })));
+      setSavedConversationID(saved.id);
+      savedConversationRef.current = saved.id;
+      setReview(null);
+      setReviewError('');
+      setPractice(null);
+      setNotice('Сохранённый разговор открыт. Новые реплики продолжат его серверный контекст.');
+    } catch {
+      setAccountNotice('Не удалось открыть разговор. Обновите список и попробуйте снова.');
+    }
+  };
+
+  const deleteSavedConversation = async (id: string) => {
+    if (!window.confirm('Удалить разговор и сохранённые исходные аудиозаписи?')) return;
+    try {
+      const response = await fetch(`/v1/conversations/${encodeURIComponent(id)}`, { method: 'DELETE', credentials: 'same-origin', headers: { 'X-Buddy-CSRF': readCookie('buddy_csrf') } });
+      if (!response.ok) throw new Error('conversation delete failed');
+      if (savedConversationRef.current === id) startNewConversation();
+      await refreshPrivateData();
+      setNotice('Разговор удалён. Доступ к его аудиозаписям отозван.');
+    } catch {
+      setAccountNotice('Не удалось удалить разговор. Попробуйте ещё раз.');
+    }
+  };
+
+  const playSavedAudio = async (messageID: string, conversationID: string) => {
+    if (!sourceAudio.current.has(messageID)) {
+      try {
+        const response = await fetch(`/v1/conversations/${encodeURIComponent(conversationID)}/messages/${encodeURIComponent(messageID)}/audio`, { credentials: 'same-origin', cache: 'no-store' });
+        if (!response.ok) throw new Error('audio unavailable');
+        sourceAudio.current.set(messageID, await response.blob());
+      } catch {
+        setNotice('Не удалось загрузить исходную аудиозапись этого слова.');
+        return;
+      }
+    }
+    void playSourceAudio({ source_message_id: messageID, word: '', token_index: 0, occurrence_index: 0, full_turn: true, recognition_uncertain: false });
+  };
+
+  const updateMemoryEnabled = async (enabled: boolean) => {
+    privateDataRefreshToken.current += 1;
+    try {
+      const response = await fetch('/v1/memory', { method: 'PUT', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-Buddy-CSRF': readCookie('buddy_csrf') }, body: JSON.stringify({ enabled }) });
+      if (!response.ok) throw new Error('memory setting failed');
+      const state = await response.json() as { enabled: boolean; facts: MemoryFact[] };
+      setMemoryEnabled(state.enabled); setMemoryFacts(state.facts); setMemoryNotice(state.enabled ? 'Память включена.' : 'Память выключена; сохранённые факты не будут использоваться.');
+    } catch { setMemoryNotice('Не удалось сохранить настройку памяти. Проверьте подключение и повторите попытку.'); }
+  };
+
+  const editMemoryFact = async (fact: MemoryFact) => {
+    const value = window.prompt('Исправить запомненный факт', fact.value);
+    if (value === null || !value.trim()) return;
+    try {
+      const response = await fetch(`/v1/memory/facts/${encodeURIComponent(fact.id)}`, { method: 'PATCH', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-Buddy-CSRF': readCookie('buddy_csrf') }, body: JSON.stringify({ value: value.trim() }) });
+      if (!response.ok) throw new Error('memory fact update failed');
+      await refreshPrivateData();
+    } catch { setMemoryNotice('Не удалось исправить факт. Попробуйте ещё раз.'); }
+  };
+
+  const deleteMemoryFact = async (fact: MemoryFact) => {
+    try {
+      const response = await fetch(`/v1/memory/facts/${encodeURIComponent(fact.id)}`, { method: 'DELETE', credentials: 'same-origin', headers: { 'X-Buddy-CSRF': readCookie('buddy_csrf') } });
+      if (!response.ok) throw new Error('memory fact delete failed');
+      setMemoryFacts((current) => current.filter((item) => item.id !== fact.id));
+    } catch { setMemoryNotice('Не удалось удалить факт. Попробуйте ещё раз.'); }
+  };
+
+  const openErrorSources = async (category: string) => {
+    setSelectedErrorCategory(category);
+    try {
+      const response = await fetch(`/v1/statistics/errors/${encodeURIComponent(category)}/sources`, { credentials: 'same-origin', cache: 'no-store' });
+      if (!response.ok) throw new Error('statistics unavailable');
+      setErrorSources(await response.json() as ErrorSource[]);
+    } catch { setErrorSources([]); }
+  };
+
+  const openErrorSource = async (source: ErrorSource) => {
+    await openSavedConversation(source.conversation_id);
+    window.setTimeout(() => {
+      const element = document.querySelector(`[data-message-id="${CSS.escape(source.source_message_id)}"]`);
+      element?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      element?.classList.add('source-highlight');
+      window.setTimeout(() => element?.classList.remove('source-highlight'), 1800);
+    }, 100);
   };
 
   const saveAccountSettings = async (nextDifficulty: SpeechLevel, nextPartner: string) => {
@@ -1286,6 +1480,8 @@ export default function Home() {
         </> : <button type="button" onClick={() => void signIn()} disabled={accountStatus === 'signing-in' || status !== 'ready'}>{accountStatus === 'signing-in' ? 'Входим…' : 'Войти'}</button>}
         {accountNotice && <small role="status">{accountNotice}</small>}
       </div>
+      {account && messages.length >= 2 && !savedConversationID && <button type="button" onClick={() => setSaveDisclosureOpen(true)}>Сохранить разговор</button>}
+      {account && savedConversationID && <button type="button" onClick={() => void deleteSavedConversation(savedConversationID)}>Удалить сохранённый разговор</button>}
       <label className="difficulty-control">Уровень ответов
         <select aria-label="Уровень речи Buddy" value={difficulty} onChange={(event) => {
           const next = event.target.value as SpeechLevel;
@@ -1302,10 +1498,42 @@ export default function Home() {
         if (next) void refreshDevices(isElectronClient());
         else releasePreview();
       }}>{micOpen ? 'Скрыть микрофоны' : 'Настроить микрофон'}</button>
-      {historyFull && <button onClick={startNewConversation}>Новый разговор</button>}
+      {messages.length > 0 && <button onClick={startNewConversation}>Новый разговор</button>}
       {messages.length > 0 && <button onClick={() => void requestReview()} disabled={status !== 'ready' || Boolean(failedReply) || Boolean(failedRemoteTurn) || reviewLoading || !messages.some((message) => message.role === 'buddy')}>{reviewLoading ? 'Готовим разбор…' : review ? 'Обновить разбор' : 'Получить разбор'}</button>}
       <button onClick={exportConversation}>Экспортировать разговор</button>
     </header>
+    {saveDisclosureOpen && <section className="private-panel save-disclosure" role="dialog" aria-modal="true" aria-label="Сохранение разговора">
+      <h2>Сохранить разговор в аккаунте?</h2>
+      <p>На сервере Buddy в вашем аккаунте будут сохранены исходные аудиозаписи отправленных реплик, их транскрипты и ответы Buddy. Вы сможете открыть и продолжить разговор на другом устройстве, а также удалить его вместе с аудиозаписями.</p>
+      <button type="button" onClick={() => void saveConversation()}>Сохранить разговор и записи</button>
+      <button type="button" onClick={() => setSaveDisclosureOpen(false)}>Не сохранять</button>
+    </section>}
+    {account && <section className="private-panel" aria-label="Сохранённые разговоры">
+      <h2>История аккаунта</h2>
+      {savedConversations.length === 0 ? <p>Сохранённых разговоров пока нет.</p> : <ul>{savedConversations.map((conversation) => <li key={conversation.id}>
+        <button type="button" onClick={() => void openSavedConversation(conversation.id)} aria-current={savedConversationID === conversation.id ? 'true' : undefined}>{conversation.title || 'Разговор с Buddy'}</button>
+        <button type="button" aria-label={`Удалить ${conversation.title || 'разговор'}`} onClick={() => void deleteSavedConversation(conversation.id)}>Удалить</button>
+      </li>)}</ul>}
+    </section>}
+    {account && <section className="private-panel" aria-label="Память между чатами">
+      <h2>Память между чатами</h2>
+      <label><input type="checkbox" checked={memoryEnabled} onChange={(event) => void updateMemoryEnabled(event.target.checked)} /> Запоминать явно сообщённые факты и предпочтения</label>
+      <p>Память выключена по умолчанию. Buddy сохраняет только факты с подтверждающей цитатой из вашей реплики.</p>
+      {memoryFacts.map((fact) => <article className="memory-fact" key={fact.id}>
+        <p><strong>{fact.value}</strong></p><blockquote lang="en">{fact.source_quote}</blockquote>
+        <button type="button" onClick={() => void editMemoryFact(fact)}>Исправить</button>
+        <button type="button" onClick={() => void deleteMemoryFact(fact)}>Удалить</button>
+      </article>)}
+      {memoryNotice && <small role="status">{memoryNotice}</small>}
+    </section>}
+    {account && <section className="private-panel" aria-label="Повторяющиеся ошибки">
+      <h2>Повторяющиеся ошибки</h2>
+      {!errorStatistics.some((item) => item.user_word_count > 0) ? <p>Статистика появится после разбора сохранённого разговора.</p> : <table>
+        <thead><tr><th>Категория</th><th>Ошибок</th><th>На 100 слов</th></tr></thead>
+        <tbody>{errorStatistics.map((item) => <tr key={item.category}><th><button type="button" onClick={() => void openErrorSources(item.category)}>{item.category}</button></th><td>{item.finding_count}</td><td>{item.rate_available ? item.rate_per_100_words.toFixed(1) : 'Недостаточно данных'}</td></tr>)}</tbody>
+      </table>}
+      {selectedErrorCategory && <div className="error-sources"><h3>Источники: {selectedErrorCategory}</h3>{errorSources.length === 0 ? <p>Для категории пока нет сохранённых замечаний.</p> : <ul>{errorSources.map((source) => <li key={`${source.conversation_id}-${source.finding_id}`}><button type="button" lang="en" onClick={() => void openErrorSource(source)}>{source.quote}</button></li>)}</ul>}</div>}
+    </section>}
     <section className="partner-picker" aria-label="Выбор собеседника">
       <h2>С кем поговорим?</h2>
       <div className="partner-options">
@@ -1346,6 +1574,7 @@ export default function Home() {
         return <article className={`message ${message.role}`} data-message-id={message.id} key={message.id}>
           {partner ? <div className="message-author"><PartnerAvatar partner={partner} mouthOpening={speechMouth?.messageId === message.id ? speechMouth.level : 0} /><span className="label">{partner.name}</span></div> : <div className="label">Вы</div>}
           <p lang="en">{message.text}</p>
+          {message.role === 'user' && savedConversationID && <div className="message-actions"><button type="button" onClick={() => void playSavedAudio(message.id, savedConversationID)}>{speechPlayingId === message.id ? 'Остановить запись' : 'Прослушать исходную запись'}</button></div>}
           {message.role === 'buddy' && <div className="message-actions">
             <button
               className="speech-message"
