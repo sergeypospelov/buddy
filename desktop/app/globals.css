@@ -6,14 +6,32 @@ header { display: flex; align-items: center; gap: 12px; border-bottom: 1px solid
 .brand { margin: 0 auto 0 0; display: inline-flex; align-items: center; gap: 8px; line-height: 1; }
 .brand img { display: block; }
 header { flex-wrap: wrap; }
+.settings { display: flex; gap: 12px; align-items: end; flex-wrap: wrap; padding-top: 14px; }
+.settings label { display: grid; gap: 5px; color: #625f57; font-size: 12px; font-weight: 700; }
+.settings select { min-width: 150px; border: 1px solid #cfcbbf; border-radius: 8px; padding: 8px 28px 8px 9px; background: #fff; color: #24231f; font: inherit; }
+.character-description { margin: 7px 0 0; color: #77736a; font-size: 12px; }
+.mic-meter { height: 7px; margin-top: 12px; border-radius: 999px; background: #ddd9cf; overflow: hidden; }
+.mic-meter span { display: block; height: 100%; border-radius: inherit; background: #8a9b70; transition: width 70ms linear; }
+.mic-meter.active span { background: #52a66f; }
 .conversation { flex: 1; padding: 42px 8px; overflow-y: auto; }
-.empty, .waiting { color: #77736a; text-align: center; margin-top: 20vh; }
+.empty, .waiting { color: #77736a; text-align: center; }
+.empty { margin-top: 12vh; }
+.topic { display: grid; justify-items: center; gap: 12px; max-width: 620px; margin: 18px auto 0; padding: 18px; border: 1px solid #dedbd2; border-radius: 12px; background: #fff; color: #24231f; }
+.topic strong { font-size: 18px; }
+.topic-button { margin-top: 10px; }
 .message { max-width: 720px; margin: 0 auto 28px; }
 .label { color: #3e5b4b; font-size: 13px; font-weight: 700; margin-bottom: 7px; }
+.avatar { display: inline-grid; width: 28px; height: 28px; margin-right: 7px; place-items: center; border-radius: 50%; background: #dce5d7; }
 .message p { margin: 0; font-size: 19px; line-height: 1.5; }
 .message.buddy { padding-left: 28px; }
+.copy-button { margin-top: 8px; padding: 6px 10px; background: transparent; color: #625f57; border: 1px solid #cfcbbf; font-size: 12px; }
+.exercise { display: grid; gap: 8px; border-top: 1px solid #dedbd2; padding: 12px 0; }
+.exercise div { display: flex; flex-wrap: wrap; gap: 8px; }
+.exercise button { padding: 8px 12px; }
 footer { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; border-top: 1px solid #dedbd2; padding-top: 20px; }
 button { border: 0; border-radius: 10px; padding: 13px 25px; background: #3e5b4b; color: white; font: inherit; font-weight: 650; cursor: pointer; }
+button.secondary { background: #fff; color: #3e5b4b; border: 1px solid #b9c3b8; }
+button.selected { background: #3e5b4b; color: #fff; }
 button:disabled { opacity: .55; cursor: default; }
 button.recording { background: #a64b3c; }
 footer span { color: #625f57; }

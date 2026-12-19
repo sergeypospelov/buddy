@@ -59,3 +59,5 @@ BUDDY_E2E_DEMO=1 BUDDY_E2E_VIDEO_DIR="$PWD/test-results/video" \
 ```
 
 Xvfb даёт Electron виртуальный экран. Playwright сам выполняет сценарии с небольшим замедлением (`slowMo: 150` мс) и записывает окно в `e2e/test-results/video/e2e-SD-*.webm`. Физический микрофон и ключ Groq не нужны. Для pull request это делает [GitHub Actions](.github/workflows/pr.yml).
+
+братик, сделай домашку. тебе нужно зайти в tasks.md и реализовать пару фич. реализуй пж 1, 2, 3, 6, 8, 5, 4, 17

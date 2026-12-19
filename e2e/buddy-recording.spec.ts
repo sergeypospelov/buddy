@@ -154,6 +154,7 @@ test("[SD-001][SD-002][SD-005] sends one voice turn after Space keyup through Go
     page.on("request", (request) => {
       if (request.url().endsWith("/v1/turns")) turns.push(request.method());
     });
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
     await page.keyboard.down("Space");
     await expect(
       page.getByRole("button", { name: "Остановить и отправить" }),
@@ -197,6 +198,7 @@ test("[SD-006] sends ordered history on the second voice turn", async () => {
       (response) =>
         response.url().endsWith("/v1/turns") && response.status() === 200,
     );
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
     await page.keyboard.down("Space");
     await expect(
       page.getByRole("button", { name: "Остановить и отправить" }),
@@ -209,6 +211,7 @@ test("[SD-006] sends ordered history on the second voice turn", async () => {
       (response) =>
         response.url().endsWith("/v1/turns") && response.status() === 200,
     );
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
     await page.keyboard.down("Space");
     await expect(
       page.getByRole("button", { name: "Остановить и отправить" }),
@@ -332,6 +335,7 @@ test("[SD-007] retries the same failed turn without duplicating history", async 
     });
     const sendRecording = async () => {
       await page.locator(".conversation").click();
+      await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
       await page.keyboard.down("Space");
       await expect(page.getByRole("button", { name: "Остановить и отправить" })).toBeVisible();
       await page.keyboard.up("Space");
@@ -410,6 +414,7 @@ test("denial and early keyup leave recording inactive", async () => {
     await page.reload();
     await page.getByRole("button", { name: "Записать" }).click();
     await expect(page.getByText(/Разрешите Buddy доступ/)).toBeVisible();
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
     await page.keyboard.down("Space");
     await page.keyboard.up("Space");
     await expect(page.getByRole("button", { name: "Записать" })).toBeVisible();

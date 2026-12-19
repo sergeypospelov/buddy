@@ -68,6 +68,26 @@ func (ai *e2eFakeAI) Reply(_ context.Context, history []DialogueMessage, _ strin
 	return "That sounds great!", nil
 }
 
+func (ai *e2eFakeAI) ReplyWithOptions(ctx context.Context, history []DialogueMessage, transcript string, options TurnOptions) (string, error) {
+	reply, err := ai.Reply(ctx, history, transcript)
+	if err != nil {
+		return "", err
+	}
+	if options.Exercise != "" {
+		return "Let's practise " + options.Exercise + ". Tell me about yesterday.", nil
+	}
+	switch options.Character {
+	case "barista":
+		return "Welcome! What would you like to order?", nil
+	case "teacher":
+		return "Good! Let's practise this phrase: “I would like a coffee, please.”", nil
+	}
+	if options.Difficulty == "advanced" {
+		return "That sounds intriguing; could you elaborate on why you find it engaging?", nil
+	}
+	return reply, nil
+}
+
 func (ai *e2eFakeAI) turnHistory() string {
 	ai.mu.Lock()
 	defer ai.mu.Unlock()

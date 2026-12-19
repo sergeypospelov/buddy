@@ -149,11 +149,32 @@ func (g *Groq) Transcribe(ctx context.Context, audio []byte) (string, error) {
 }
 
 func (g *Groq) Reply(ctx context.Context, history []DialogueMessage, transcript string) (string, error) {
+	return g.ReplyWithOptions(ctx, history, transcript, TurnOptions{})
+}
+
+func (g *Groq) ReplyWithOptions(ctx context.Context, history []DialogueMessage, transcript string, options TurnOptions) (string, error) {
 	type chatMessage struct {
 		Role    string `json:"role"`
 		Content string `json:"content"`
 	}
-	messages := []chatMessage{{Role: "system", Content: "You are a friendly conversational English practice partner. Continue the conversation naturally in English. Do not correct or explain the user's English; reply briefly with a conversational question or comment."}}
+	systemPrompt := "You are a friendly conversational English practice partner. Continue the conversation naturally in English. Do not correct or explain the user's English; reply briefly with a conversational question or comment."
+	if options.Difficulty == "simple" {
+		systemPrompt = "You are a friendly conversational English practice partner. Answer in short sentences using everyday vocabulary and simple grammar. Keep the topic natural and ask a short conversational follow-up."
+	} else if options.Difficulty == "advanced" {
+		systemPrompt = "You are a friendly conversational English practice partner. Use varied, natural vocabulary and slightly more complex sentence structures, while staying clear and continuing the same topic."
+	}
+	switch options.Character {
+	case "barista":
+		systemPrompt += " You are a friendly cafe barista. Naturally help the learner practise ordering coffee and continue the cafe role-play."
+	case "teacher":
+		systemPrompt += " You are an encouraging English teacher. Gently offer phrases worth practising and keep the learner involved in a clear lesson."
+	default:
+		systemPrompt += " You are Buddy, a friendly conversation partner."
+	}
+	if options.Exercise != "" {
+		systemPrompt += " The learner is practising this specific difficulty: " + strings.TrimSpace(options.Exercise) + ". Give a focused exercise prompt, then give brief feedback on that difficulty after their answer."
+	}
+	messages := []chatMessage{{Role: "system", Content: systemPrompt}}
 	for _, message := range history {
 		role := message.Role
 		if role == "buddy" {
