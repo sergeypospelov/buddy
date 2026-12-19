@@ -9,6 +9,7 @@ import (
 	"errors"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 )
 
@@ -45,7 +46,7 @@ func (ai *e2eFakeAI) Transcribe(_ context.Context, audio []byte) (string, error)
 	return "I like to practice English", nil
 }
 
-func (ai *e2eFakeAI) Reply(_ context.Context, history []DialogueMessage, _ string) (string, error) {
+func (ai *e2eFakeAI) Reply(_ context.Context, history []DialogueMessage, _ string, _ ReplyOptions) (string, error) {
 	ai.mu.Lock()
 	defer ai.mu.Unlock()
 	if ai.retryTest {
@@ -66,6 +67,47 @@ func (ai *e2eFakeAI) Reply(_ context.Context, history []DialogueMessage, _ strin
 		return "I remember your English practice.", nil
 	}
 	return "That sounds great!", nil
+}
+
+
+func (ai *e2eFakeAI) SuggestTopic(_ context.Context, exclude []string) (string, error) {
+	candidates := []string{
+		"What did you do last weekend?",
+		"Tell me about your favourite food.",
+		"What are your plans for this evening?",
+	}
+	for _, c := range candidates {
+		skip := false
+		for _, e := range exclude {
+			if e == c {
+				skip = true
+				break
+			}
+		}
+		if !skip {
+			return c, nil
+		}
+	}
+	return "What makes you happy?", nil
+}
+
+func (ai *e2eFakeAI) Review(_ context.Context, history []DialogueMessage) (ReviewResult, error) {
+	words := 0
+	for _, m := range history {
+		if m.Role == "user" {
+			words += len(strings.Fields(m.Text))
+		}
+	}
+	return ReviewResult{
+		Criteria: []ReviewCriterion{
+			{Name: "Grammar", Score: "4", Example: "I like to practice English", Explanation: "Простая грамматически корректная фраза."},
+			{Name: "Tense consistency", Score: "Недостаточно данных", Explanation: "Мало реплик для оценки времён."},
+			{Name: "Vocabulary", Score: "3", Example: "practice English", Explanation: "Базовая лексика."},
+			{Name: "Coherence", Score: "4", Example: "", Explanation: "Реплики связаны с темой практики."},
+		},
+		Errors: []ReviewError{},
+		WordCount: words,
+	}, nil
 }
 
 func (ai *e2eFakeAI) turnHistory() string {

@@ -2,20 +2,40 @@
 :root { color: #24231f; background: #f6f4ef; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
 body { margin: 0; min-height: 100vh; }
 .shell { width: min(860px, 100%); min-height: 100vh; margin: auto; display: flex; flex-direction: column; padding: 28px 32px 24px; }
-header { display: flex; align-items: center; gap: 12px; border-bottom: 1px solid #dedbd2; padding-bottom: 20px; }
+header { display: flex; align-items: center; gap: 12px; border-bottom: 1px solid #dedbd2; padding-bottom: 20px; flex-wrap: wrap; }
 .brand { margin: 0 auto 0 0; display: inline-flex; align-items: center; gap: 8px; line-height: 1; }
 .brand img { display: block; }
-header { flex-wrap: wrap; }
-.conversation { flex: 1; padding: 42px 8px; overflow-y: auto; }
-.empty, .waiting { color: #77736a; text-align: center; margin-top: 20vh; }
+.toolbar { display: flex; flex-wrap: wrap; gap: 8px; }
+.controls { display: flex; flex-wrap: wrap; gap: 16px; padding: 14px 0; border-bottom: 1px solid #dedbd2; }
+.controls label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #625f57; font-weight: 600; }
+.controls select { font: inherit; padding: 6px 10px; border-radius: 8px; border: 1px solid #dedbd2; background: #fff; min-width: 160px; }
+.conversation { flex: 1; padding: 28px 8px; overflow-y: auto; }
+.empty, .waiting, .hint { color: #77736a; text-align: center; }
+.empty { margin-top: 12vh; }
+.empty-block { text-align: center; }
+.topic-box { margin-top: 20px; display: flex; flex-direction: column; align-items: center; gap: 12px; }
+.topic { font-size: 20px; color: #3e5b4b; max-width: 520px; margin: 0; }
 .message { max-width: 720px; margin: 0 auto 28px; }
-.label { color: #3e5b4b; font-size: 13px; font-weight: 700; margin-bottom: 7px; }
+.label-row { display: flex; align-items: center; gap: 12px; margin-bottom: 7px; }
+.label { color: #3e5b4b; font-size: 13px; font-weight: 700; }
 .message p { margin: 0; font-size: 19px; line-height: 1.5; }
 .message.buddy { padding-left: 28px; }
+.message.draft { opacity: 0.65; }
+button.copy { border: 0; background: transparent; color: #6b7f74; font-size: 12px; cursor: pointer; padding: 2px 6px; }
+button.copy:hover { color: #3e5b4b; }
+.review { max-width: 720px; margin: 24px auto; padding: 16px 18px; background: #efece4; border-radius: 12px; }
+.review h2, .review h3 { margin: 0 0 10px; font-size: 16px; color: #3e5b4b; }
+.review ul { margin: 0; padding-left: 18px; }
+.review li { margin-bottom: 10px; }
+.review .example { color: #555; font-size: 14px; margin-top: 2px; }
+.review .expl { color: #666; font-size: 13px; margin-top: 2px; }
 footer { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; border-top: 1px solid #dedbd2; padding-top: 20px; }
 button { border: 0; border-radius: 10px; padding: 13px 25px; background: #3e5b4b; color: white; font: inherit; font-weight: 650; cursor: pointer; }
+button.secondary { background: #6b7f74; padding: 10px 16px; font-size: 14px; }
 button:disabled { opacity: .55; cursor: default; }
 button.recording { background: #a64b3c; }
 footer span { color: #625f57; }
 footer small { width: 100%; color: #716d64; }
+.mic-meter { width: 100%; height: 6px; background: #e4e0d6; border-radius: 4px; overflow: hidden; order: -1; }
+.mic-meter-fill { height: 100%; width: 100%; background: #3e5b4b; transform-origin: left center; transition: transform 0.05s linear; }
 @media (max-width: 560px) { .shell { padding: 20px 18px; } .conversation { padding-inline: 0; } }

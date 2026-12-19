@@ -148,12 +148,31 @@ func (g *Groq) Transcribe(ctx context.Context, audio []byte) (string, error) {
 	return strings.TrimSpace(*response.Text), nil
 }
 
-func (g *Groq) Reply(ctx context.Context, history []DialogueMessage, transcript string) (string, error) {
+func systemPrompt(opts ReplyOptions) string {
+	persona := strings.ToLower(strings.TrimSpace(opts.Persona))
+	difficulty := strings.ToLower(strings.TrimSpace(opts.Difficulty))
+	base := "You are a friendly conversational English practice partner named Buddy. Continue the conversation naturally in English. Do not correct or explain the user's English; reply briefly with a conversational question or comment."
+	switch persona {
+	case "barista":
+		base = "You are Alex, a friendly barista at a busy coffee shop. Stay in character: take orders, chat about drinks and the cafe, use natural cafe vocabulary. Reply briefly in English. Do not correct the user's English."
+	case "teacher":
+		base = "You are Ms. Rivera, a supportive English conversation teacher. Stay in character: encourage practice, ask follow-up questions about the topic, occasionally model a useful phrase naturally. Reply briefly in English. Do not lecture about grammar unless asked."
+	}
+	switch difficulty {
+	case "advanced":
+		base += " Use richer vocabulary and slightly longer, more varied sentences appropriate for an intermediate-advanced learner."
+	default:
+		base += " Use short everyday phrases and simple vocabulary suitable for a beginner-intermediate learner."
+	}
+	return base
+}
+
+func (g *Groq) Reply(ctx context.Context, history []DialogueMessage, transcript string, opts ReplyOptions) (string, error) {
 	type chatMessage struct {
 		Role    string `json:"role"`
 		Content string `json:"content"`
 	}
-	messages := []chatMessage{{Role: "system", Content: "You are a friendly conversational English practice partner. Continue the conversation naturally in English. Do not correct or explain the user's English; reply briefly with a conversational question or comment."}}
+	messages := []chatMessage{{Role: "system", Content: systemPrompt(opts)}}
 	for _, message := range history {
 		role := message.Role
 		if role == "buddy" {
@@ -190,6 +209,127 @@ func (g *Groq) Reply(ctx context.Context, history []DialogueMessage, transcript 
 		return "", ErrGroqResponse
 	}
 	return response.Choices[0].Message.Content, nil
+}
+
+func (g *Groq) SuggestTopic(ctx context.Context, exclude []string) (string, error) {
+	type chatMessage struct {
+		Role    string `json:"role"`
+		Content string `json:"content"`
+	}
+	prompt := "Suggest one short warm-up question in English for spoken English practice. Reply with ONLY the question, no quotes or preamble."
+	if len(exclude) > 0 {
+		prompt += " Do not repeat these: " + strings.Join(exclude, " | ")
+	}
+	messages := []chatMessage{{Role: "system", Content: prompt}, {Role: "user", Content: "Give me a warm-up question."}}
+	payload := struct {
+		Model    string        `json:"model"`
+		Messages []chatMessage `json:"messages"`
+	}{chatModel, messages}
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return "", fmt.Errorf("encode topic request: %w", err)
+	}
+	req, cancel, err := g.newRequest(ctx, http.MethodPost, "/chat/completions", bytes.NewReader(encoded))
+	if err != nil {
+		return "", err
+	}
+	defer cancel()
+	req.Header.Set("Content-Type", "application/json")
+	var response struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if err := g.doJSON(req, &response); err != nil {
+		return "", err
+	}
+	if len(response.Choices) == 0 {
+		return "", ErrGroqResponse
+	}
+	topic := strings.TrimSpace(response.Choices[0].Message.Content)
+	topic = strings.Trim(topic, "\"'")
+	if topic == "" {
+		return "", ErrGroqResponse
+	}
+	return topic, nil
+}
+
+func (g *Groq) Review(ctx context.Context, history []DialogueMessage) (ReviewResult, error) {
+	type chatMessage struct {
+		Role    string `json:"role"`
+		Content string `json:"content"`
+	}
+	var userParts []string
+	for _, m := range history {
+		if m.Role == "user" {
+			userParts = append(userParts, m.Text)
+		}
+	}
+	userText := strings.Join(userParts, "\n")
+	system := `You are an English speech coach. Analyze ONLY the user's utterances. Return strict JSON with keys:
+criteria: array of {name, score, example, explanation} for exactly these names: "Grammar", "Tense consistency", "Vocabulary", "Coherence".
+score is a number 1-5 as string, or "Недостаточно данных" if not enough data.
+example is a short quote from the user or "".
+explanation is one short sentence in Russian.
+errors: array of {category, quote, correction, explanation} for clear mistakes (categories: grammar, tense, vocabulary, coherence). Empty if none.
+wordCount: integer count of user words.
+No markdown, JSON only.`
+	messages := []chatMessage{
+		{Role: "system", Content: system},
+		{Role: "user", Content: userText},
+	}
+	payload := struct {
+		Model    string        `json:"model"`
+		Messages []chatMessage `json:"messages"`
+	}{chatModel, messages}
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return ReviewResult{}, fmt.Errorf("encode review request: %w", err)
+	}
+	req, cancel, err := g.newRequest(ctx, http.MethodPost, "/chat/completions", bytes.NewReader(encoded))
+	if err != nil {
+		return ReviewResult{}, err
+	}
+	defer cancel()
+	req.Header.Set("Content-Type", "application/json")
+	var response struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if err := g.doJSON(req, &response); err != nil {
+		return ReviewResult{}, err
+	}
+	if len(response.Choices) == 0 {
+		return ReviewResult{}, ErrGroqResponse
+	}
+	raw := strings.TrimSpace(response.Choices[0].Message.Content)
+	raw = strings.TrimPrefix(raw, "```json")
+	raw = strings.TrimPrefix(raw, "```")
+	raw = strings.TrimSuffix(raw, "```")
+	raw = strings.TrimSpace(raw)
+	var result ReviewResult
+	if err := json.Unmarshal([]byte(raw), &result); err != nil {
+		// Fallback minimal result
+		wc := len(strings.Fields(userText))
+		return ReviewResult{
+			Criteria: []ReviewCriterion{
+				{Name: "Grammar", Score: "Недостаточно данных", Explanation: "Не удалось разобрать ответ модели."},
+				{Name: "Tense consistency", Score: "Недостаточно данных", Explanation: "Не удалось разобрать ответ модели."},
+				{Name: "Vocabulary", Score: "Недостаточно данных", Explanation: "Не удалось разобрать ответ модели."},
+				{Name: "Coherence", Score: "Недостаточно данных", Explanation: "Не удалось разобрать ответ модели."},
+			},
+			WordCount: wc,
+		}, nil
+	}
+	if result.WordCount == 0 {
+		result.WordCount = len(strings.Fields(userText))
+	}
+	return result, nil
 }
 
 func (g *Groq) newRequest(ctx context.Context, method, path string, body io.Reader) (*http.Request, context.CancelFunc, error) {
