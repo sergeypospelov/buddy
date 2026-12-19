@@ -5,11 +5,14 @@ import {
   type ElectronApplication,
   type Page,
 } from "@playwright/test";
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { request as httpRequest } from "node:http";
+import { createServer as createHTTPSServer } from "node:https";
 import { createConnection } from "node:net";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
+import { resolveBuddyOrigin } from "../desktop/dist/permission-policy.js";
 
 const root = resolve(import.meta.dirname, "..");
 const webDir = join(root, "desktop", "out");
@@ -92,7 +95,7 @@ async function startGo(scratch: string, extraEnv: Record<string, string> = {}): 
   const child = spawn(binary, ["-web", webDir], {
     cwd: root,
     stdio: ["ignore", "pipe", "pipe"],
-    env: { ...process.env, ...extraEnv },
+    env: { ...process.env, GROQ_API_KEY: "", ELEVENLABS_API_KEY: "", ...extraEnv },
   });
   child.stderr?.setEncoding("utf8");
   try {
@@ -102,6 +105,43 @@ async function startGo(scratch: string, extraEnv: Record<string, string> = {}): 
     await stopProcess(child);
     throw error;
   }
+}
+
+async function startLocalHTTPSProxy(scratch: string): Promise<{ origin: string; close: () => Promise<void> }> {
+  const keyPath = join(scratch, "test-key.pem");
+  const certificatePath = join(scratch, "test-certificate.pem");
+  execFileSync("openssl", [
+    "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", keyPath,
+    "-out", certificatePath, "-days", "1", "-subj", "/CN=127.0.0.1",
+    "-addext", "subjectAltName=IP:127.0.0.1",
+  ], { stdio: "ignore" });
+  const proxy = createHTTPSServer({ key: await readFile(keyPath), cert: await readFile(certificatePath) }, (incoming, outgoing) => {
+    const upstream = httpRequest({
+      hostname: "127.0.0.1",
+      port: 8080,
+      path: incoming.url,
+      method: incoming.method,
+      headers: { ...incoming.headers, host: "127.0.0.1:8080" },
+    }, (response) => {
+      outgoing.writeHead(response.statusCode ?? 502, response.headers);
+      response.pipe(outgoing);
+    });
+    upstream.on("error", () => {
+      if (!outgoing.headersSent) outgoing.writeHead(502);
+      outgoing.end();
+    });
+    incoming.pipe(upstream);
+  });
+  await new Promise<void>((resolveReady, reject) => {
+    proxy.once("error", reject);
+    proxy.listen(0, "127.0.0.1", () => resolveReady());
+  });
+  const address = proxy.address();
+  if (!address || typeof address === "string") throw new Error("local HTTPS proxy did not bind to a TCP port");
+  return {
+    origin: `https://127.0.0.1:${address.port}`,
+    close: () => new Promise<void>((resolveClosed, reject) => proxy.close((error) => error ? reject(error) : resolveClosed())),
+  };
 }
 
 async function installTestTranscriber(page: Page): Promise<void> {
@@ -269,14 +309,20 @@ async function installFakeMicrophones(page: Page): Promise<void> {
   await expect(page).toHaveTitle("Buddy");
 }
 
-async function launchBuddy(userDataDir: string, audioFile = wav): Promise<ElectronApplication> {
+async function launchBuddy(userDataDir: string, audioFile = wav, backendOrigin?: string): Promise<ElectronApplication> {
   const electronEnv = { ...process.env };
   delete electronEnv.ELECTRON_RUN_AS_NODE;
+  delete electronEnv.GROQ_API_KEY;
+  delete electronEnv.ELEVENLABS_API_KEY;
+  delete electronEnv.ELEVENLABS_VOICE_ID;
+  delete electronEnv.BUDDY_BACKEND_ORIGIN;
+  if (backendOrigin) electronEnv.BUDDY_BACKEND_ORIGIN = backendOrigin;
   const app = await electron.launch({
     executablePath: electronExecutable(),
     slowMo: demoSlowMo,
     args: [
       join(root, "desktop"),
+      ...(backendOrigin?.startsWith("https://127.0.0.1:") ? ["--ignore-certificate-errors"] : []),
       "--enable-sandbox",
       "--use-fake-device-for-media-stream",
       "--use-fake-ui-for-media-stream",
@@ -1679,4 +1725,402 @@ test("denial and early keyup leave recording inactive", async () => {
     await stopProcess(server);
     await rm(scratch, { recursive: true, force: true });
   }
+});
+
+test("[REV-001][REV-002][REV-003][REV-004][REV-006][REV-008] review runs only on request and keeps errors out of the dialogue", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
+  let server: ChildProcess | undefined;
+  let app: ElectronApplication | undefined;
+  try {
+    server = await startGo(scratch);
+    app = await launchBuddy(join(scratch, "electron-profile"));
+    const page = await app.firstWindow();
+    await installFakeMicrophones(page);
+    await page.evaluate(() => {
+      (window as unknown as { __buddyTranscriptOverride: string }).__buddyTranscriptOverride = "I go yesterday";
+    });
+    const reviewRequests: string[] = [];
+    page.on("request", (request) => {
+      if (request.url().endsWith("/v1/reviews")) reviewRequests.push(request.postData() ?? "");
+    });
+    await page.getByRole("button", { name: "Записать" }).click();
+    await waitForTestRecognition(page);
+    const reply = page.waitForResponse((response) => response.url().endsWith("/v1/replies"));
+    await page.getByRole("button", { name: "Остановить и отправить" }).click();
+    await expect(page.getByRole("button", { name: "Получить разбор" })).toBeDisabled();
+    expect((await reply).status()).toBe(200);
+    await expect(page.getByRole("button", { name: "Получить разбор" })).toBeEnabled();
+    expect(reviewRequests).toHaveLength(0);
+    await expect(page.locator(".message")).toHaveCount(2);
+
+    const reviewResponse = page.waitForResponse((response) => response.url().endsWith("/v1/reviews"));
+    await page.getByRole("button", { name: "Получить разбор" }).click();
+    const reviewResult = await reviewResponse;
+    expect(reviewResult.status()).toBe(200);
+    const reviewBody = await reviewResult.json();
+    expect(reviewBody.corrections[0].category).toBe("tense_consistency");
+    const panel = page.getByRole("region", { name: "Итоговый разбор" });
+    await expect(panel.getByText("I go yesterday", { exact: true })).toHaveCount(2);
+    await expect(panel.getByText("I went yesterday")).toBeVisible();
+    await expect(panel.getByText("Use the past form with yesterday.")).toBeVisible();
+    await expect(panel.getByText("I live near the sea", { exact: true })).toHaveCount(0);
+    await expect(page.locator(".message")).toHaveCount(2);
+    expect(JSON.parse(reviewRequests[0]).turns).toHaveLength(2);
+  } finally {
+    await closeBuddy(app, "REV-001-REV-007");
+    await stopProcess(server);
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+test("[REV-005][REV-007] a failed review can be retried without changing the conversation", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
+  let server: ChildProcess | undefined;
+  let app: ElectronApplication | undefined;
+  try {
+    server = await startGo(scratch, { BUDDY_E2E_REVIEW_FAILURE_FIRST: "1" });
+    app = await launchBuddy(join(scratch, "electron-profile"));
+    const page = await app.firstWindow();
+    await installFakeMicrophones(page);
+    await page.getByRole("button", { name: "Записать" }).click();
+    await waitForTestRecognition(page);
+    const reply = page.waitForResponse((response) => response.url().endsWith("/v1/replies"));
+    await page.getByRole("button", { name: "Остановить и отправить" }).click();
+    expect((await reply).status()).toBe(200);
+    const reviewFail = page.waitForResponse((response) => response.url().endsWith("/v1/reviews"));
+    await page.getByRole("button", { name: "Получить разбор" }).click();
+    expect((await reviewFail).status()).toBe(502);
+    await expect(page.getByRole("alert").filter({ hasText: "Разговор сохранён" })).toBeVisible();
+    await expect(page.locator(".message")).toHaveCount(2);
+    const reviewRetry = page.waitForResponse((response) => response.url().endsWith("/v1/reviews"));
+    await page.getByRole("button", { name: "Повторить разбор" }).click();
+    expect((await reviewRetry).status()).toBe(200);
+    await expect(page.getByRole("region", { name: "Итоговый разбор" }).getByText("Удачная фраза")).toBeVisible();
+    await expect(page.getByRole("region", { name: "Итоговый разбор" }).getByText("Ошибок с надёжными примерами не найдено.")).toBeVisible();
+    await expect(page.locator(".message")).toHaveCount(2);
+  } finally {
+    await closeBuddy(app, "REV-007");
+    await stopProcess(server);
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+test("[SA-001][SA-002][SA-003] a requested review shows four separate evidence-backed assessment criteria", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
+  let server: ChildProcess | undefined;
+  let app: ElectronApplication | undefined;
+  try {
+    server = await startGo(scratch);
+    app = await launchBuddy(join(scratch, "electron-profile"));
+    const page = await app.firstWindow();
+    await installFakeMicrophones(page);
+    await page.evaluate(() => {
+      (window as unknown as { __buddyTranscriptOverride: string }).__buddyTranscriptOverride = "I enjoy hiking every weekend. Last month I walked a long trail with friends. We packed sandwiches and water because the path was steep. It was tiring, but I want to do it again tomorrow.";
+    });
+    await page.getByRole("button", { name: "Записать" }).click();
+    await waitForTestRecognition(page);
+    const reply = page.waitForResponse((response) => response.url().endsWith("/v1/replies"));
+    await page.getByRole("button", { name: "Остановить и отправить" }).click();
+    expect((await reply).status()).toBe(200);
+    await expect(page.locator(".review-assessment")).toHaveCount(0);
+
+    const review = page.waitForResponse((response) => response.url().endsWith("/v1/reviews"));
+    await page.getByRole("button", { name: "Получить разбор" }).click();
+    expect((await review).status()).toBe(200);
+    const assessment = page.locator(".review-assessment");
+    await expect(assessment.locator(".assessment-criterion")).toHaveCount(4);
+    await expect(assessment.getByRole("heading", { name: "Грамматика" })).toBeVisible();
+    await expect(assessment.getByRole("heading", { name: "Согласованность времён" })).toBeVisible();
+    await expect(assessment.getByRole("heading", { name: "Словарный запас" })).toBeVisible();
+    await expect(assessment.getByRole("heading", { name: "Связность речи" })).toBeVisible();
+    await expect(assessment.getByText("4/5", { exact: true })).toHaveCount(4);
+    await expect(assessment.getByText("Last month I walked a long trail with friends", { exact: true })).toBeVisible();
+    await expect(assessment.getByText("The examples support this criterion.")).toHaveCount(4);
+    const sourceMessageId = await page.locator(".message.user").getAttribute("data-message-id");
+    expect(sourceMessageId).toBeTruthy();
+    for (const criterion of await assessment.locator(".assessment-criterion").all()) {
+      const evidence = criterion.locator("blockquote");
+      await expect(evidence).toHaveCount(2);
+      for (const quote of await evidence.all()) await expect(quote).toHaveAttribute("data-source-message-id", sourceMessageId!);
+    }
+    await expect(assessment.getByText(/общая оценка/i)).toHaveCount(0);
+  } finally {
+    await closeBuddy(app, "SA-001-SA-003");
+    await stopProcess(server);
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+test("[SA-004] a short sample can score vocabulary while other criteria remain unscored", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
+  let server: ChildProcess | undefined;
+  let app: ElectronApplication | undefined;
+  try {
+    server = await startGo(scratch);
+    app = await launchBuddy(join(scratch, "electron-profile"));
+    const page = await app.firstWindow();
+    await installFakeMicrophones(page);
+    await page.evaluate(() => {
+      (window as unknown as { __buddyTranscriptOverride: string }).__buddyTranscriptOverride = "I enjoy hiking and swimming.";
+    });
+    await page.getByRole("button", { name: "Записать" }).click();
+    await waitForTestRecognition(page);
+    const reply = page.waitForResponse((response) => response.url().endsWith("/v1/replies"));
+    await page.getByRole("button", { name: "Остановить и отправить" }).click();
+    expect((await reply).status()).toBe(200);
+    const review = page.waitForResponse((response) => response.url().endsWith("/v1/reviews"));
+    await page.getByRole("button", { name: "Получить разбор" }).click();
+    expect((await review).status()).toBe(200);
+    const assessment = page.locator(".review-assessment");
+    const grammar = assessment.locator(".assessment-criterion").nth(0);
+    const vocabulary = assessment.locator(".assessment-criterion").nth(2);
+    await expect(grammar.getByText("Недостаточно данных")).toBeVisible();
+    await expect(assessment.getByText("Недостаточно данных")).toHaveCount(3);
+    await expect(vocabulary.getByText("4/5", { exact: true })).toBeVisible();
+    await expect(vocabulary.getByText("hiking", { exact: true })).toBeVisible();
+    await expect(vocabulary.getByText("swimming", { exact: true })).toBeVisible();
+  } finally {
+    await closeBuddy(app, "SA-004");
+    await stopProcess(server);
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+test("[WLF-001][WLF-002][WLF-003][WLF-006][WLF-007] selected audio is disclosed, linked to one word, and replayed from its interval", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
+  let server: ChildProcess | undefined;
+  let app: ElectronApplication | undefined;
+  try {
+    server = await startGo(scratch, { BUDDY_E2E_WORDS_TEXT: "I like, like hiking" });
+    app = await launchBuddy(join(scratch, "electron-profile"));
+    const page = await app.firstWindow();
+    await page.addInitScript(() => {
+      const state = window as unknown as { __buddyAudioStarts: number[][] };
+      state.__buddyAudioStarts = [];
+      const original = AudioBufferSourceNode.prototype.start;
+      AudioBufferSourceNode.prototype.start = function (...args: [number?, number?, number?]) {
+        state.__buddyAudioStarts.push(args.map((value) => value ?? -1));
+        return original.apply(this, args);
+      };
+    });
+    await installFakeMicrophones(page);
+    await page.evaluate(() => { (window as unknown as { __buddyTranscriptOverride: string }).__buddyTranscriptOverride = "I like, like hiking"; });
+    await page.getByRole("button", { name: "Записать" }).click();
+    await waitForTestRecognition(page);
+    const reply = page.waitForResponse((response) => response.url().endsWith("/v1/replies"));
+    await page.getByRole("button", { name: "Остановить и отправить" }).click();
+    expect((await reply).status()).toBe(200);
+    const review = page.waitForResponse((response) => response.url().endsWith("/v1/reviews"));
+    await page.getByRole("button", { name: "Получить разбор" }).click();
+    expect((await review).status()).toBe(200);
+    let wordRequests = 0;
+    page.on("request", (request) => { if (request.url().endsWith("/v1/reviews/words")) wordRequests += 1; });
+    await page.getByRole("button", { name: "Привязать к слову в аудио" }).click();
+    await expect(page.getByText(/исходная запись будет отправлена в Groq Whisper/)).toBeVisible();
+    expect(wordRequests).toBe(0);
+    await page.getByRole("button", { name: "Не сейчас" }).click();
+    expect(wordRequests).toBe(0);
+    await page.getByRole("button", { name: "Привязать к слову в аудио" }).click();
+    const wordResponse = page.waitForResponse((response) => response.url().endsWith("/v1/reviews/words"));
+    await page.getByRole("button", { name: "Отправить запись в Groq Whisper" }).click();
+    const result = await wordResponse;
+    expect(result.status()).toBe(200);
+    expect(await result.json()).toMatchObject({ source_message_id: "message-1", word: "like", token_index: 2, occurrence_index: 1, start_ms: 900, end_ms: 1150, full_turn: false, recognition_uncertain: false });
+    await expect(page.getByText("вхождение 2, 900–1150 мс.")).toBeVisible();
+    await page.getByRole("button", { name: "Прослушать слово" }).click();
+    await page.waitForFunction(() => ((window as unknown as { __buddyAudioStarts: number[][] }).__buddyAudioStarts.length) > 0);
+    const starts = await page.evaluate(() => (window as unknown as { __buddyAudioStarts: number[][] }).__buddyAudioStarts);
+    expect(starts[0]).toEqual([0, 0.9, 0.25]);
+  } finally {
+    await closeBuddy(app, "WLF-001-WLF-003-WLF-006-WLF-007");
+    await stopProcess(server);
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+test("[WLF-004][WLF-005] unreliable boundaries offer the full original turn and label recognition uncertainty", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
+  let server: ChildProcess | undefined;
+  let app: ElectronApplication | undefined;
+  try {
+    server = await startGo(scratch, { BUDDY_E2E_WORDS_MISSING_BOUNDARIES: "1" });
+    app = await launchBuddy(join(scratch, "electron-profile"));
+    const page = await app.firstWindow();
+    await page.addInitScript(() => {
+      const state = window as unknown as { __buddyAudioStarts: number[][] };
+      state.__buddyAudioStarts = [];
+      const original = AudioBufferSourceNode.prototype.start;
+      AudioBufferSourceNode.prototype.start = function (...args: [number?, number?, number?]) {
+        state.__buddyAudioStarts.push(args.map((value) => value ?? -1));
+        return original.apply(this, args);
+      };
+    });
+    await installFakeMicrophones(page);
+    await page.evaluate(() => { (window as unknown as { __buddyTranscriptOverride: string }).__buddyTranscriptOverride = "I go yesterday"; });
+    await page.getByRole("button", { name: "Записать" }).click();
+    await waitForTestRecognition(page);
+    const reply = page.waitForResponse((response) => response.url().endsWith("/v1/replies"));
+    await page.getByRole("button", { name: "Остановить и отправить" }).click();
+    expect((await reply).status()).toBe(200);
+    const review = page.waitForResponse((response) => response.url().endsWith("/v1/reviews"));
+    await page.getByRole("button", { name: "Получить разбор" }).click();
+    expect((await review).status()).toBe(200);
+    const wordResponse = page.waitForResponse((response) => response.url().endsWith("/v1/reviews/words"));
+    await page.getByRole("button", { name: "Привязать к слову в аудио" }).click();
+    await page.getByRole("button", { name: "Отправить запись в Groq Whisper" }).click();
+    const result = await wordResponse;
+    expect(result.status()).toBe(200);
+    const feedback = await result.json();
+    expect(feedback).toMatchObject({ full_turn: true, recognition_uncertain: true });
+    expect(feedback.start_ms).toBeUndefined();
+    expect(feedback.end_ms).toBeUndefined();
+    await expect(page.getByText("границы слова ненадёжны; доступна полная реплика.")).toBeVisible();
+    await expect(page.getByText("Распознавание слова неуверенное. Это не подтверждает ошибку произношения.")).toBeVisible();
+    await page.getByRole("button", { name: "Прослушать реплику" }).click();
+    await page.waitForFunction(() => ((window as unknown as { __buddyAudioStarts: number[][] }).__buddyAudioStarts.length) > 0);
+    const starts = await page.evaluate(() => (window as unknown as { __buddyAudioStarts: number[][] }).__buddyAudioStarts);
+    expect(starts[0]).toEqual([0]);
+  } finally {
+    await closeBuddy(app, "WLF-004-WLF-005");
+    await stopProcess(server);
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+test("[TP-001][TP-002][TP-003][TP-004][TP-005] practice stays tied to the selected finding across retries", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
+  let server: ChildProcess | undefined;
+  let app: ElectronApplication | undefined;
+  try {
+    server = await startGo(scratch, { BUDDY_E2E_PRACTICE_BAD_EVIDENCE_FIRST: "1" });
+    app = await launchBuddy(join(scratch, "electron-profile"));
+    const page = await app.firstWindow();
+    await installFakeMicrophones(page);
+    await page.evaluate(() => { (window as unknown as { __buddyTranscriptOverride: string }).__buddyTranscriptOverride = "I go yesterday"; });
+    await page.getByRole("button", { name: "Записать" }).click();
+    await waitForTestRecognition(page);
+    const reply = page.waitForResponse((response) => response.url().endsWith("/v1/replies"));
+    await page.getByRole("button", { name: "Остановить и отправить" }).click();
+    expect((await reply).status()).toBe(200);
+    const review = page.waitForResponse((response) => response.url().endsWith("/v1/reviews"));
+    await page.getByRole("button", { name: "Получить разбор" }).click();
+    expect((await review).status()).toBe(200);
+    const originalMessages = await page.locator(".message").count();
+    const findingID = await page.locator(".review-correction").first().getAttribute("data-finding-id");
+    const start = page.waitForResponse((response) => response.url().endsWith("/v1/practice/exercises") && response.request().method() === "POST");
+    await page.getByRole("button", { name: "Потренировать" }).click();
+    const exerciseResponse = await start;
+    expect(exerciseResponse.status()).toBe(200);
+    const exercise = await exerciseResponse.json();
+    const panel = page.getByRole("region", { name: "Упражнение по замечанию" });
+    await expect(panel).toHaveAttribute("data-exercise-id", exercise.exercise_id);
+    await expect(panel).toHaveAttribute("data-target-skill", "past_tense");
+    await expect(panel.getByText("Tell me about what you did yesterday.")).toBeVisible();
+    await expect(panel.getByText("I go yesterday", { exact: true })).toBeVisible();
+    expect(await page.locator(".message").count()).toBe(originalMessages);
+
+    await panel.getByLabel("Ваш ответ").fill("Yesterday I walked by the river.");
+    let attempt = page.waitForResponse((response) => response.url().endsWith("/attempts"));
+    await panel.getByRole("button", { name: "Отправить ответ" }).click();
+    expect((await attempt).status()).toBe(502);
+    await expect(panel.getByRole("alert")).toContainText("Ваш ответ сохранён");
+    await expect(panel.getByLabel("Ваш ответ")).toHaveValue("Yesterday I walked by the river.");
+    attempt = page.waitForResponse((response) => response.url().endsWith("/attempts"));
+    await panel.getByRole("button", { name: "Повторить проверку" }).click();
+    expect((await attempt).status()).toBe(200);
+    await expect(panel.getByText("Цель использована")).toBeVisible();
+    await expect(panel.locator("[data-feedback-target='past_tense']")).toBeVisible();
+
+    const nextExercise = page.waitForResponse((response) => response.url().endsWith("/v1/practice/exercises") && response.request().method() === "POST");
+    await panel.getByRole("button", { name: "Повторить попытку" }).click();
+    const next = await nextExercise;
+    expect(next.status()).toBe(200);
+    const nextBody = await next.json();
+    expect(nextBody).toMatchObject({ exercise_id: exercise.exercise_id, target_skill: "past_tense", attempt: 2 });
+    await expect(panel.getByText("What did you do last weekend?")).toBeVisible();
+    expect(await page.locator(".message").count()).toBe(originalMessages);
+    await expect(page.getByRole("region", { name: "Итоговый разбор" }).getByText("I went yesterday")).toBeVisible();
+    expect(findingID).toBeTruthy();
+    await expect(panel).toHaveAttribute("data-finding-id", findingID!);
+  } finally {
+    await closeBuddy(app, "TP-001-TP-005");
+    await stopProcess(server);
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+test("[HTTPS-001][HTTPS-003] Electron sends the original recording to HTTPS without exposing a server runtime sentinel", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
+  let server: ChildProcess | undefined;
+  let proxy: Awaited<ReturnType<typeof startLocalHTTPSProxy>> | undefined;
+  let app: ElectronApplication | undefined;
+  try {
+    const sentinel = "buddy-server-provider-key-sentinel-not-real";
+    server = await startGo(scratch, { BUDDY_E2E_PROVIDER_SENTINEL: sentinel });
+    proxy = await startLocalHTTPSProxy(scratch);
+    app = await launchBuddy(join(scratch, "electron-profile"), wav, proxy.origin);
+    const page = await app.firstWindow();
+    await installFakeMicrophones(page);
+    await expect(page.getByText(/Ключи речевых провайдеров остаются на сервере/)).toBeVisible();
+    let remoteTurnBody = "";
+    page.on("request", (request) => {
+      if (request.url().endsWith("/v1/turns")) remoteTurnBody = request.postData() ?? "";
+    });
+    await page.evaluate(() => { (window as unknown as { __buddyTranscriptOverride: string }).__buddyTranscriptOverride = "Local preview transcript"; });
+    await page.getByRole("button", { name: "Записать" }).click();
+    await waitForTestRecognition(page);
+    const remoteTurn = page.waitForResponse((response) => response.url().endsWith("/v1/turns"));
+    await page.getByRole("button", { name: "Остановить и отправить" }).click();
+    const response = await remoteTurn;
+    expect(response.status()).toBe(200);
+    await expect(page.locator(".message.user").getByText("I like to practice English", { exact: true })).toBeVisible();
+    await expect(page.locator(".message.buddy").getByText("That sounds great!", { exact: true })).toBeVisible();
+    expect(page.url()).toContain(proxy.origin);
+    expect(remoteTurnBody).not.toContain(sentinel);
+    const clientAssets = await page.evaluate(async () => {
+      const scripts = Array.from(document.scripts).map((script) => script.src).filter(Boolean);
+      const contents = await Promise.all(scripts.map(async (script) => (await fetch(script)).text()));
+      return contents.join("\n");
+    });
+    expect(clientAssets).not.toContain(sentinel);
+  } finally {
+    await closeBuddy(app, "HTTPS-001");
+    await proxy?.close();
+    await stopProcess(server);
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+test("[HTTPS-002] remote HTTP backend origins are rejected by Electron configuration policy", async () => {
+  expect(resolveBuddyOrigin("http://buddy.example")).toBeNull();
+  expect(resolveBuddyOrigin("https://buddy.example/path")).toBeNull();
+  expect(resolveBuddyOrigin("https://buddy.example")).toBe("https://buddy.example");
+});
+
+test("[HTTPS-004] a keyless backend keeps health available and returns a generic speech error", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
+  let server: ChildProcess | undefined;
+  try {
+    server = await startGo(scratch, { BUDDY_E2E_NO_AI: "1" });
+    const health = await fetch(`${origin}/healthz`);
+    expect(health.status).toBe(200);
+    const form = new FormData();
+    form.append("audio", new Blob(["test audio"], { type: "audio/webm" }), "turn.webm");
+    form.append("history", "[]");
+    const voice = await fetch(`${origin}/v1/turns`, { method: "POST", body: form });
+    expect(voice.status).toBe(502);
+    const responseBody = await voice.text();
+    expect(responseBody).toContain('"code":"upstream_error"');
+    expect(responseBody).not.toContain("GROQ_API_KEY");
+  } finally {
+    await stopProcess(server);
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+test("[HTTPS-005] production runtime stage installs ffmpeg", async () => {
+  const dockerfile = await readFile(join(root, "server", "Dockerfile"), "utf8");
+  const runtimeStage = dockerfile.split("FROM debian:bookworm-slim AS runtime")[1] ?? "";
+  expect(runtimeStage).toMatch(/apt-get install[^\n]*ffmpeg/);
+  expect(runtimeStage).toMatch(/USER buddy/);
 });
