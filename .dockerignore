@@ -1,5 +1,16 @@
 .git
 .env
+.env.*
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
+.aws
+.codex
+.agents
+**/.aws
+**/.codex
+**/.agents
 **/node_modules
 **/.next
 **/out

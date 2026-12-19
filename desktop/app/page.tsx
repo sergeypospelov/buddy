@@ -9,8 +9,60 @@ type Message = DialogueMessage & { id: string; partnerId?: string };
 type Status = 'ready' | 'recording' | 'waiting';
 type SpeechLevel = 'simple' | 'advanced';
 type FailedReply = { transcript: string; history: DialogueMessage[]; level: SpeechLevel; partnerId: string };
+type FailedRemoteTurn = { audio: Blob; history: DialogueMessage[]; level: SpeechLevel; partnerId: string; messageId: string };
 type Partner = { id: string; name: string; description: string; avatar: string };
 type AudioInput = Pick<MediaDeviceInfo, 'deviceId' | 'label'>;
+type ReviewTurn = { message_id: string; role: 'user' | 'buddy'; text: string };
+type AssessmentCriterion = {
+  score?: number;
+  status?: string;
+  evidence?: { source_message_id: string; quote: string }[];
+  explanation?: string;
+};
+type WordFeedback = {
+  source_message_id: string;
+  word: string;
+  token_index: number;
+  occurrence_index: number;
+  start_ms?: number;
+  end_ms?: number;
+  full_turn: boolean;
+  recognition_uncertain: boolean;
+};
+type Review = {
+  positive_example: { source_message_id: string; quote: string; explanation: string };
+  corrections: { id: string; source_message_id: string; quote: string; correction: string; explanation: string; category: string }[];
+  assessment: { grammar: AssessmentCriterion; tense_consistency: AssessmentCriterion; vocabulary: AssessmentCriterion; coherence: AssessmentCriterion };
+};
+type PracticeFinding = { finding_id: string; source_message_id: string; category: string; quote: string; correction: string; explanation: string };
+type PracticeFeedback = { target_skill: string; status: 'applied' | 'needs_practice'; evidence_quote: string; explanation: string };
+type PracticeExercise = { exercise_id: string; target_skill: string; prompt: string; attempt: number };
+type PracticeView = {
+  finding: Review['corrections'][number];
+  exercise_id?: string;
+  target_skill?: string;
+  prompt?: string;
+  attempt: number;
+  answer: string;
+  feedback?: PracticeFeedback;
+  can_retry?: boolean;
+  loading: boolean;
+  error?: string;
+  retryKind?: 'exercise' | 'answer';
+};
+
+const assessmentCriteria = [
+  ['grammar', 'Грамматика'],
+  ['tense_consistency', 'Согласованность времён'],
+  ['vocabulary', 'Словарный запас'],
+  ['coherence', 'Связность речи'],
+] as const;
+const practiceTargets: Record<string, string> = {
+  tense_consistency: 'Прошедшее время',
+  grammar: 'Грамматическая форма',
+  vocabulary: 'Выбор слов',
+  coherence: 'Связность речи',
+};
 
 const maxHistoryMessages = 100;
 const warmupQuestions = [
@@ -40,6 +92,14 @@ function resampleTo16k(input: Float32Array, sampleRate: number): Float32Array {
 
 export default function Home() {
   const [messages, setMessages] = useState<Message[]>([]);
+  const [review, setReview] = useState<Review | null>(null);
+  const [reviewLoading, setReviewLoading] = useState(false);
+  const [reviewError, setReviewError] = useState('');
+  const [wordDisclosureId, setWordDisclosureId] = useState<string | null>(null);
+  const [wordFeedbackByFinding, setWordFeedbackByFinding] = useState<Record<string, WordFeedback>>({});
+  const [wordFeedbackLoadingId, setWordFeedbackLoadingId] = useState<string | null>(null);
+  const [wordFeedbackError, setWordFeedbackError] = useState<Record<string, string>>({});
+  const [practice, setPractice] = useState<PracticeView | null>(null);
   const [speechPlayingId, setSpeechPlayingId] = useState<string | null>(null);
   const [speechPendingId, setSpeechPendingId] = useState<string | null>(null);
   const [speechMouth, setSpeechMouth] = useState<{ messageId: string; level: number } | null>(null);
@@ -49,6 +109,7 @@ export default function Home() {
   const [status, setStatus] = useState<Status>('ready');
   const [notice, setNotice] = useState('Речь распознаётся на устройстве. Текст диалога передаётся в Groq для генерации ответа. При первом запуске распознавания модель загружается один раз.');
   const [failedReply, setFailedReply] = useState<FailedReply | null>(null);
+  const [failedRemoteTurn, setFailedRemoteTurn] = useState<FailedRemoteTurn | null>(null);
   const [copyNotice, setCopyNotice] = useState('');
   const [difficulty, setDifficulty] = useState<SpeechLevel>('simple');
   const [suggestedQuestion, setSuggestedQuestion] = useState('');
@@ -73,6 +134,9 @@ export default function Home() {
   const recordingLevel = useRef<SpeechLevel>('simple');
   const recordingPartnerId = useRef('teacher');
   const speechBuffers = useRef(new Map<string, AudioBuffer>());
+  const sourceAudioBuffers = useRef(new Map<string, AudioBuffer>());
+  const sourceAudio = useRef(new Map<string, Blob>());
+  const pendingRecordedAudio = useRef<Blob | null>(null);
   const speechContext = useRef<AudioContext | null>(null);
   const speechSource = useRef<AudioBufferSourceNode | null>(null);
   const speechAnalyser = useRef<AnalyserNode | null>(null);
@@ -257,6 +321,7 @@ export default function Home() {
     sessionToken.current += 1;
     pendingStart.current = null;
     cancelled.current = true;
+    pendingRecordedAudio.current = null;
     const activeRecorder = recorder.current;
     if (activeRecorder?.state === 'recording') activeRecorder.stop();
     activeRecorder?.stream.getTracks().forEach((track) => track.stop());
@@ -398,6 +463,7 @@ export default function Home() {
       const result = await response.json() as { reply: string };
       setMessages((current) => [...current, { id: createMessageId(), role: 'buddy', text: result.reply, partnerId }]);
       setFailedReply(null);
+      setFailedRemoteTurn(null);
       setTranscriptionFailed(false);
       setStatus('ready');
       setNotice('Реплика обработана.');
@@ -408,10 +474,47 @@ export default function Home() {
     }
   };
 
+  const sendRemoteTurn = async (turn: FailedRemoteTurn) => {
+    setStatus('waiting');
+    setWaitingText('Отправляем запись на сервер Buddy…');
+    try {
+      const body = new FormData();
+      body.append('audio', turn.audio, 'recording.webm');
+      body.append('history', JSON.stringify(turn.history));
+      body.append('level', turn.level);
+      body.append('partner_id', turn.partnerId);
+      const response = await fetch('/v1/turns', { method: 'POST', body });
+      if (!response.ok) throw new Error('remote turn failed');
+      const result = await response.json() as { transcript: string; reply: string };
+      const transcript = result.transcript?.trim();
+      const reply = result.reply?.trim();
+      if (!transcript || !reply) throw new Error('remote turn response incomplete');
+      setMessages((current) => [
+        ...current.map((message) => message.id === turn.messageId && message.role === 'user' ? { ...message, text: transcript } : message),
+        { id: createMessageId(), role: 'buddy', text: reply, partnerId: turn.partnerId },
+      ]);
+      setFailedRemoteTurn(null);
+      setFailedReply(null);
+      setTranscriptionFailed(false);
+      setStatus('ready');
+      setNotice('Реплика распознана и обработана на сервере Buddy.');
+    } catch {
+      setFailedRemoteTurn(turn);
+      setStatus('ready');
+      setNotice('Не удалось получить транскрипт и ответ от бэкенда. Повторите отправку записи.');
+    }
+  };
+
+  const retryRemoteTurn = () => {
+    if (!failedRemoteTurn || status === 'waiting') return;
+    void sendRemoteTurn(failedRemoteTurn);
+  };
+
   const acceptTranscript = (transcript: string) => {
     const text = transcript.trim();
     setDraftText('');
     if (!text) {
+      pendingRecordedAudio.current = null;
       setStatus('ready');
       setTranscriptionFailed(true);
       setNotice('Не удалось разобрать запись. Запишите реплику заново.');
@@ -419,8 +522,30 @@ export default function Home() {
     }
     setTranscriptionFailed(false);
     const history = recordingHistory.current.map(({ role, text }) => ({ role, text }));
-      setMessages((current) => [...current, { id: createMessageId(), role: 'user', text }]);
+    setReview(null);
+    setReviewError('');
+    setFailedRemoteTurn(null);
+    setWordFeedbackByFinding({});
+    setWordFeedbackError({});
+    setWordDisclosureId(null);
+    setPractice(null);
+    const messageId = createMessageId();
+    const audio = pendingRecordedAudio.current;
+    pendingRecordedAudio.current = null;
+    if (audio?.size) sourceAudio.current.set(messageId, audio);
+    setMessages((current) => [...current, { id: messageId, role: 'user', text }]);
     setNotice('Buddy готовит ответ…');
+    if (window.location.protocol === 'https:') {
+      if (!audio?.size) {
+        setStatus('ready');
+        setNotice('Исходная запись недоступна для отправки на HTTPS-бэкенд. Запишите реплику заново.');
+        return;
+      }
+      const turn = { audio, history, level: recordingLevel.current, partnerId: recordingPartnerId.current, messageId };
+      setFailedRemoteTurn(turn);
+      void sendRemoteTurn(turn);
+      return;
+    }
     void generateReply(text, history, recordingLevel.current, recordingPartnerId.current);
   };
 
@@ -429,12 +554,186 @@ export default function Home() {
     void generateReply(failedReply.transcript, failedReply.history, failedReply.level, failedReply.partnerId);
   };
 
+  const requestReview = async () => {
+    if (status !== 'ready' || failedReply || failedRemoteTurn || !messages.some((message) => message.role === 'buddy')) return;
+    setReviewLoading(true);
+    setReviewError('');
+    try {
+      const turns: ReviewTurn[] = messages.map(({ id, role, text }) => ({ message_id: id, role, text }));
+      const response = await fetch('/v1/reviews', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ turns }),
+      });
+      if (!response.ok) throw new Error('review generation failed');
+      setReview(await response.json() as Review);
+      setNotice('Итоговый разбор готов.');
+    } catch {
+      setReviewError('Не удалось получить разбор. Разговор сохранён — попробуйте ещё раз.');
+    } finally {
+      setReviewLoading(false);
+    }
+  };
+
+  const requestWordFeedback = async (item: Review['corrections'][number]) => {
+    const audio = sourceAudio.current.get(item.source_message_id);
+    const source = messages.find((message) => message.id === item.source_message_id && message.role === 'user');
+    if (!audio || !source || wordFeedbackLoadingId) return;
+    setWordFeedbackLoadingId(item.id);
+    setWordFeedbackError((current) => ({ ...current, [item.id]: '' }));
+    try {
+      const body = new FormData();
+      body.append('message_id', item.source_message_id);
+      body.append('transcript', source.text);
+      body.append('quote', item.quote);
+      body.append('correction', item.correction);
+      body.append('audio', audio, 'recording.webm');
+      const response = await fetch('/v1/reviews/words', { method: 'POST', body });
+      if (!response.ok) throw new Error('word feedback unavailable');
+      const feedback = await response.json() as WordFeedback;
+      if (feedback.source_message_id !== item.source_message_id) throw new Error('word feedback source mismatch');
+      setWordFeedbackByFinding((current) => ({ ...current, [item.id]: feedback }));
+      setWordDisclosureId(null);
+    } catch {
+      setWordFeedbackError((current) => ({ ...current, [item.id]: 'Не удалось привязать замечание к записи. Повторите попытку.' }));
+    } finally {
+      setWordFeedbackLoadingId(null);
+    }
+  };
+
+  const toPracticeFinding = (item: Review['corrections'][number]): PracticeFinding => ({
+    finding_id: item.id,
+    source_message_id: item.source_message_id,
+    category: item.category,
+    quote: item.quote,
+    correction: item.correction,
+    explanation: item.explanation,
+  });
+
+  const startPractice = (item: Review['corrections'][number]) => {
+    const finding = toPracticeFinding(item);
+    setPractice({ finding: item, attempt: 1, answer: '', loading: true });
+    void fetch('/v1/practice/exercises', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ finding }),
+    }).then(async (response) => {
+      if (!response.ok) throw new Error('exercise unavailable');
+      const exercise = await response.json() as PracticeExercise;
+      setPractice({ finding: item, ...exercise, attempt: exercise.attempt, answer: '', loading: false, can_retry: true });
+    }).catch(() => {
+      setPractice({ finding: item, attempt: 1, answer: '', loading: false, error: 'Не удалось подготовить упражнение. Исходный разбор сохранён.', retryKind: 'exercise' });
+    });
+  };
+
+  const retryPracticeExercise = () => {
+    const current = practice;
+    if (!current || current.loading) return;
+    const nextAttempt = current.exercise_id ? current.attempt + 1 : 1;
+    const body = {
+      finding: toPracticeFinding(current.finding),
+      target_skill: current.target_skill,
+      exercise_id: current.exercise_id,
+      attempt: nextAttempt,
+      previous_prompt: current.prompt,
+    };
+    setPractice({ ...current, loading: true, error: undefined, retryKind: undefined });
+    void fetch('/v1/practice/exercises', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }).then(async (response) => {
+      if (!response.ok) throw new Error('exercise unavailable');
+      const exercise = await response.json() as PracticeExercise;
+      setPractice({ finding: current.finding, ...exercise, answer: '', loading: false, can_retry: true });
+    }).catch(() => {
+      setPractice({ ...current, loading: false, error: 'Не удалось подготовить следующую попытку. Повторите ещё раз.', retryKind: 'exercise' });
+    });
+  };
+
+  const submitPracticeAnswer = () => {
+    const current = practice;
+    if (!current?.exercise_id || !current.target_skill || !current.prompt || !current.answer.trim() || current.loading) return;
+    setPractice({ ...current, loading: true, error: undefined, retryKind: undefined });
+    void fetch(`/v1/practice/exercises/${encodeURIComponent(current.exercise_id)}/attempts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        exercise_id: current.exercise_id,
+        finding: toPracticeFinding(current.finding),
+        target_skill: current.target_skill,
+        prompt: current.prompt,
+        attempt: current.attempt,
+        answer: current.answer,
+      }),
+    }).then(async (response) => {
+      if (!response.ok) throw new Error('answer unavailable');
+      const result = await response.json() as { feedback: PracticeFeedback; can_retry: boolean };
+      setPractice({ ...current, loading: false, feedback: result.feedback, can_retry: result.can_retry });
+    }).catch(() => {
+      setPractice({ ...current, loading: false, error: 'Не удалось проверить ответ. Ваш ответ сохранён в упражнении.', retryKind: 'answer' });
+    });
+  };
+
+  const playSourceAudio = async (feedback: WordFeedback) => {
+    const audio = sourceAudio.current.get(feedback.source_message_id);
+    if (!audio) return;
+    stopSpeechPlayback();
+    const token = speechRequestToken.current;
+    setSpeechPendingId(feedback.source_message_id);
+    try {
+      const context = speechContext.current ?? new AudioContext();
+      speechContext.current = context;
+      const resumeAudio = context.resume();
+      let buffer = sourceAudioBuffers.current.get(feedback.source_message_id);
+      if (!buffer) {
+        buffer = await context.decodeAudioData((await audio.arrayBuffer()).slice(0));
+        if (token !== speechRequestToken.current) return;
+        sourceAudioBuffers.current.set(feedback.source_message_id, buffer);
+      }
+      await resumeAudio;
+      if (token !== speechRequestToken.current) return;
+      const source = context.createBufferSource();
+      source.buffer = buffer;
+      source.connect(context.destination);
+      speechSource.current = source;
+      setSpeechPendingId(null);
+      setSpeechPlayingId(feedback.source_message_id);
+      source.onended = () => {
+        if (speechSource.current !== source) return;
+        speechSource.current = null;
+        try { source.disconnect(); } catch { /* already disconnected */ }
+        setSpeechPlayingId(null);
+      };
+      if (feedback.full_turn || feedback.start_ms === undefined || feedback.end_ms === undefined) {
+        source.start(0);
+      } else {
+        source.start(0, feedback.start_ms / 1000, (feedback.end_ms - feedback.start_ms) / 1000);
+      }
+    } catch {
+      if (token === speechRequestToken.current) {
+        setSpeechPendingId(null);
+        setSpeechErrors((current) => ({ ...current, [feedback.source_message_id]: 'Не удалось воспроизвести исходную запись.' }));
+      }
+    }
+  };
+
   const startNewConversation = () => {
     stopSpeechPlayback();
     speechBuffers.current.clear();
+    sourceAudio.current.clear();
+    sourceAudioBuffers.current.clear();
+    pendingRecordedAudio.current = null;
+    setWordFeedbackByFinding({});
+    setWordFeedbackError({});
+    setWordDisclosureId(null);
+    setPractice(null);
     setSpeechErrors({});
     setMessages([]);
+    setReview(null);
+    setReviewError('');
     setFailedReply(null);
+    setFailedRemoteTurn(null);
     setSuggestedQuestion('');
     previousQuestion.current = '';
     setNotice('Новый разговор начат.');
@@ -448,7 +747,7 @@ export default function Home() {
   };
 
   const startRecording = async (fromSpace = false) => {
-    if (status !== 'ready' || messages.length >= maxHistoryMessages) {
+    if (status !== 'ready' || reviewLoading || messages.length >= maxHistoryMessages) {
       if (messages.length >= maxHistoryMessages) setNotice('История заполнена. Начните новый разговор.');
       return;
     }
@@ -460,6 +759,7 @@ export default function Home() {
     releasePreview();
     setMicOpen(false);
     const token = ++sessionToken.current;
+    pendingRecordedAudio.current = null;
     cancelled.current = false;
     finalized.current = false;
     setTranscriptionFailed(false);
@@ -569,13 +869,16 @@ export default function Home() {
         const audioBlob = new Blob(chunks.current, { type: mediaRecorder.mimeType || 'audio/webm' });
         chunks.current = [];
         if (!audioBlob.size) {
+          pendingRecordedAudio.current = null;
           discardRecognition();
           setStatus('ready');
           setNotice('Не удалось записать звук. Попробуйте ещё раз.');
           return;
         }
+        pendingRecordedAudio.current = audioBlob;
         const activeWorker = recognitionWorker.current;
         if (!activeWorker) {
+          pendingRecordedAudio.current = null;
           setStatus('ready');
           setNotice('Локальное распознавание недоступно. Попробуйте начать запись заново.');
           return;
@@ -604,6 +907,7 @@ export default function Home() {
   };
 
   useEffect(() => {
+    if (window.location.protocol === 'https:') setNotice('Речь распознаётся и обрабатывается на HTTPS-бэкенде Buddy. Ключи речевых провайдеров остаются на сервере.');
     void fetch('/healthz').then((response) => {
       if (!response.ok) throw new Error('health check failed');
     }).catch(() => setNotice('Сервер Buddy недоступен. Запустите Go-сервис и откройте Buddy снова.'));
@@ -667,6 +971,9 @@ export default function Home() {
     speechAnalyser.current?.disconnect();
     speechAnalyser.current = null;
     speechBuffers.current.clear();
+    sourceAudio.current.clear();
+    sourceAudioBuffers.current.clear();
+    pendingRecordedAudio.current = null;
     const playbackContext = speechContext.current;
     speechContext.current = null;
     if (playbackContext && playbackContext.state !== 'closed') void playbackContext.close().catch(() => undefined);
@@ -751,6 +1058,7 @@ export default function Home() {
         else releasePreview();
       }}>{micOpen ? 'Скрыть микрофоны' : 'Настроить микрофон'}</button>
       {historyFull && <button onClick={startNewConversation}>Новый разговор</button>}
+      {messages.length > 0 && <button onClick={() => void requestReview()} disabled={status !== 'ready' || Boolean(failedReply) || Boolean(failedRemoteTurn) || reviewLoading || !messages.some((message) => message.role === 'buddy')}>{reviewLoading ? 'Готовим разбор…' : review ? 'Обновить разбор' : 'Получить разбор'}</button>}
       <button onClick={exportConversation}>Экспортировать разговор</button>
     </header>
     <section className="partner-picker" aria-label="Выбор собеседника">
@@ -787,7 +1095,7 @@ export default function Home() {
         const partner = message.role === 'buddy'
           ? partners.find((profile) => profile.id === (message.partnerId ?? 'teacher'))
           : undefined;
-        return <article className={`message ${message.role}`} key={message.id}>
+        return <article className={`message ${message.role}`} data-message-id={message.id} key={message.id}>
           {partner ? <div className="message-author"><PartnerAvatar partner={partner} mouthOpening={speechMouth?.messageId === message.id ? speechMouth.level : 0} /><span className="label">{partner.name}</span></div> : <div className="label">Вы</div>}
           <p lang="en">{message.text}</p>
           {message.role === 'buddy' && <div className="message-actions">
@@ -808,6 +1116,84 @@ export default function Home() {
       {draftText && <article className="draft-message" aria-label="Черновик распознавания"><div className="label">Черновик</div><p lang="en">{draftText}</p></article>}
       {status === 'waiting' && <p className="waiting">{waitingText}</p>}
     </section>
-    <footer><button className={status === 'recording' ? 'recording' : ''} onClick={() => status === 'recording' ? stopRecording() : void startRecording()} disabled={status === 'waiting' || historyFull || !selectedDeviceAvailable}>{status === 'recording' ? 'Остановить и отправить' : 'Записать'}</button>{status === 'recording' && <button className="cancel-recording" onClick={() => cancelRecording('Запись отменена.')}>Отменить</button>}{failedReply && <button onClick={retryReply} disabled={status !== 'ready'}>Повторить генерацию</button>}{transcriptionFailed && <button onClick={() => { setTranscriptionFailed(false); setNotice('Запишите реплику заново.'); }}>Записать заново</button>}<div className="mic-meter" role="progressbar" aria-label="Уровень сигнала микрофона" aria-valuemin={0} aria-valuemax={100} aria-valuenow={meterLevel} data-active={meterLevel > 0}><div className="mic-meter-fill" style={{ width: `${meterLevel}%` }} /></div><span>{status === 'recording' ? 'Говорите по-английски. Черновик обновляется во время записи.' : 'Зажмите пробел, чтобы говорить. Отпустите, чтобы остановить запись.'}</span>{notice && <small>{notice}</small>}{copyNotice && <small role="status">{copyNotice}</small>}</footer>
+    {(review || reviewError) && <section className="review-panel" aria-label="Итоговый разбор" aria-live="polite">
+      {reviewError && <p role="alert">{reviewError}</p>}
+      {review && <>
+        <h2>Итоговый разбор</h2>
+        <article className="review-example">
+          <h3>Удачная фраза</h3>
+          <blockquote lang="en">{review.positive_example.quote}</blockquote>
+          <p>{review.positive_example.explanation}</p>
+        </article>
+        <div className="review-corrections">
+          <h3>Что можно улучшить</h3>
+          {review.corrections.length === 0
+            ? <p>Ошибок с надёжными примерами не найдено.</p>
+            : review.corrections.map((item) => {
+              const feedback = wordFeedbackByFinding[item.id];
+              const hasSourceRecording = sourceAudio.current.has(item.source_message_id);
+              return <article className="review-correction" key={item.id} data-finding-id={item.id}>
+              <blockquote lang="en">{item.quote}</blockquote>
+              <p lang="en"><strong>Вариант:</strong> {item.correction}</p>
+              <p>{item.explanation}</p>
+                {practiceTargets[item.category]
+                  ? <button type="button" onClick={() => startPractice(item)} disabled={practice?.loading}>{practice?.finding.id === item.id ? 'Открыть упражнение' : 'Потренировать'}</button>
+                  : <><button type="button" disabled aria-describedby={`practice-unavailable-${item.id}`}>Потренировать</button><small id={`practice-unavailable-${item.id}`}>Для этого типа замечаний пока нельзя определить одну цель упражнения.</small></>}
+              {feedback ? <div className="word-feedback" data-source-message-id={feedback.source_message_id} data-token-index={feedback.token_index} data-occurrence-index={feedback.occurrence_index}>
+                <p>{feedback.word ? <><strong>Слово:</strong> <span lang="en">{feedback.word}</span></> : <strong>Слово однозначно определить не удалось.</strong>}{feedback.full_turn ? ' · границы слова ненадёжны; доступна полная реплика.' : ` · вхождение ${feedback.occurrence_index + 1}, ${feedback.start_ms}–${feedback.end_ms} мс.`}</p>
+                {feedback.recognition_uncertain && <p role="status">Распознавание слова неуверенное. Это не подтверждает ошибку произношения.</p>}
+                <button type="button" onClick={() => speechPlayingId === feedback.source_message_id ? stopSpeechPlayback() : void playSourceAudio(feedback)} disabled={speechPendingId === feedback.source_message_id}>{speechPlayingId === feedback.source_message_id ? 'Остановить запись' : feedback.full_turn ? 'Прослушать реплику' : 'Прослушать слово'}</button>
+              </div> : hasSourceRecording ? <>
+                {wordFeedbackError[item.id] && <p role="alert">{wordFeedbackError[item.id]}</p>}
+                {wordDisclosureId === item.id ? <div className="word-disclosure" role="group" aria-label="Разрешение на анализ записи">
+                  <p>Для привязки замечания к слову выбранная исходная запись будет отправлена в Groq Whisper для анализа тайм-кодов. Передать эту запись?</p>
+                  <button type="button" onClick={() => void requestWordFeedback(item)} disabled={wordFeedbackLoadingId === item.id}>{wordFeedbackLoadingId === item.id ? 'Анализируем…' : 'Отправить запись в Groq Whisper'}</button>
+                  <button type="button" onClick={() => setWordDisclosureId(null)}>Не сейчас</button>
+                </div> : <button type="button" onClick={() => setWordDisclosureId(item.id)} disabled={Boolean(wordFeedbackLoadingId)}>Привязать к слову в аудио</button>}
+              </> : null}
+            </article>;})}
+        </div>
+        <section className="review-assessment" aria-label="Оценка речи по критериям">
+          <h3>Оценка речи по критериям</h3>
+          <div className="assessment-criteria">
+            {assessmentCriteria.map(([key, label]) => {
+              const criterion = review.assessment[key];
+              return <article className="assessment-criterion" key={key}>
+                <h4>{label}</h4>
+                {criterion?.status === 'insufficient_data' || !criterion?.score
+                  ? <p>Недостаточно данных</p>
+                  : <>
+                    <p className="assessment-score">{criterion.score}/5</p>
+                    {criterion.evidence?.map((evidence, index) => <blockquote key={`${evidence.source_message_id}-${index}`} data-source-message-id={evidence.source_message_id} lang="en">{evidence.quote}</blockquote>)}
+                    <p>{criterion.explanation}</p>
+                  </>}
+              </article>;
+            })}
+          </div>
+        </section>
+      </>}
+      {reviewError && <button type="button" onClick={() => void requestReview()} disabled={reviewLoading || status !== 'ready'}>Повторить разбор</button>}
+    </section>}
+    {practice && <section className="practice-panel" aria-label="Упражнение по замечанию" data-finding-id={practice.finding.id} data-exercise-id={practice.exercise_id} data-target-skill={practice.target_skill}>
+      <h2>Упражнение по замечанию</h2>
+      <p>Цель: {practiceTargets[practice.finding.category]}</p>
+      <blockquote lang="en">{practice.finding.quote}</blockquote>
+      {practice.prompt && <p className="practice-prompt" lang="en">{practice.prompt}</p>}
+      {!practice.feedback && practice.exercise_id && <>
+        <label htmlFor="practice-answer">Ваш ответ</label>
+        <textarea id="practice-answer" value={practice.answer} onChange={(event) => setPractice((current) => current ? { ...current, answer: event.target.value } : current)} disabled={practice.loading} />
+        <button type="button" onClick={submitPracticeAnswer} disabled={practice.loading || !practice.answer.trim()}>{practice.loading ? 'Проверяем…' : 'Отправить ответ'}</button>
+      </>}
+      {practice.feedback && <div className="practice-feedback" role="status" data-feedback-target={practice.feedback.target_skill}>
+        <h3>{practice.feedback.status === 'applied' ? 'Цель использована' : 'Эту трудность стоит потренировать ещё'}</h3>
+        <blockquote lang="en">{practice.feedback.evidence_quote}</blockquote>
+        <p>{practice.feedback.explanation}</p>
+      </div>}
+      {practice.loading && <p className="practice-loading">Buddy готовит упражнение…</p>}
+      {practice.error && <p role="alert">{practice.error}</p>}
+      {practice.error && <button type="button" onClick={() => practice.retryKind === 'answer' ? submitPracticeAnswer() : retryPracticeExercise()} disabled={practice.loading}>{practice.retryKind === 'answer' ? 'Повторить проверку' : 'Повторить упражнение'}</button>}
+      {practice.feedback && practice.can_retry && <button type="button" onClick={retryPracticeExercise} disabled={practice.loading}>{practice.loading ? 'Готовим повтор…' : 'Повторить попытку'}</button>}
+    </section>}
+    <footer><button className={status === 'recording' ? 'recording' : ''} onClick={() => status === 'recording' ? stopRecording() : void startRecording()} disabled={status === 'waiting' || reviewLoading || Boolean(failedRemoteTurn) || historyFull || !selectedDeviceAvailable}>{status === 'recording' ? 'Остановить и отправить' : 'Записать'}</button>{status === 'recording' && <button className="cancel-recording" onClick={() => cancelRecording('Запись отменена.')}>Отменить</button>}{failedRemoteTurn && <button onClick={retryRemoteTurn} disabled={status !== 'ready'}>Повторить отправку</button>}{failedReply && <button onClick={retryReply} disabled={status !== 'ready'}>Повторить генерацию</button>}{transcriptionFailed && <button onClick={() => { setTranscriptionFailed(false); setNotice('Запишите реплику заново.'); }}>Записать заново</button>}<div className="mic-meter" role="progressbar" aria-label="Уровень сигнала микрофона" aria-valuemin={0} aria-valuemax={100} aria-valuenow={meterLevel} data-active={meterLevel > 0}><div className="mic-meter-fill" style={{ width: `${meterLevel}%` }} /></div><span>{status === 'recording' ? 'Говорите по-английски. Черновик обновляется во время записи.' : 'Зажмите пробел, чтобы говорить. Отпустите, чтобы остановить запись.'}</span>{notice && <small>{notice}</small>}{copyNotice && <small role="status">{copyNotice}</small>}</footer>
   </main>;
 }

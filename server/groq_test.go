@@ -81,6 +81,43 @@ func TestGroqTranscribeContract(t *testing.T) {
 	}
 }
 
+func TestGroqTranscribeWordsRequestsWordAndSegmentTimestamps(t *testing.T) {
+	audio := audioFixture(t, "electron-synthetic.webm")
+	client := testGroq(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mediaType, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if err != nil || mediaType != "multipart/form-data" {
+			t.Fatalf("content type: %v", err)
+		}
+		form, err := multipart.NewReader(r.Body, params["boundary"]).ReadForm(1024)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := form.Value["timestamp_granularities[]"]; len(got) != 2 || got[0] != "word" || got[1] != "segment" {
+			t.Errorf("timestamp granularities = %v", got)
+		}
+		if form.Value["response_format"][0] != "verbose_json" {
+			t.Errorf("response format = %v", form.Value["response_format"])
+		}
+		file, err := form.File["file"][0].Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer file.Close()
+		gotAudio, _ := io.ReadAll(file)
+		if !bytes.Equal(gotAudio, audio) {
+			t.Error("uploaded a different audio body")
+		}
+		io.WriteString(w, `{"text":"I go yesterday","duration":1.2,"words":[{"word":"I","start":0,"end":0.1},{"word":"go","start":0.2,"end":0.4},{"word":"yesterday","start":0.5,"end":0.9}],"segments":[{"start":0,"end":1.2,"avg_logprob":-0.1,"no_speech_prob":0.01}]}`)
+	}))
+	got, err := client.TranscribeWords(context.Background(), audio)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Text != "I go yesterday" || got.Duration != 1.2 || len(got.Words) != 3 || got.Words[1].Start != 0.2 || got.Words[1].AvgLogProb == nil || *got.Words[1].AvgLogProb != -0.1 || got.Words[1].NoSpeech == nil || *got.Words[1].NoSpeech != 0.01 {
+		t.Fatalf("word transcript = %+v", got)
+	}
+}
+
 func TestTurnGroqTranscriptionOutcome(t *testing.T) {
 	for _, tc := range []struct {
 		name, upstream string

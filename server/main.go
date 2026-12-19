@@ -62,9 +62,28 @@ func newMuxWithServices(webDir string, ai TurnAI, synthesizer SpeechSynthesizer)
 	mux.Handle("/v1/partners", methodHandler(http.MethodGet, newPartnersHandler()))
 	mux.Handle("/v1/turns", methodHandler(http.MethodPost, newTurnHandler(ai)))
 	mux.Handle("/v1/replies", methodHandler(http.MethodPost, newReplyHandler(ai)))
+	mux.Handle("/v1/reviews", methodHandler(http.MethodPost, newReviewHandler(asReviewGenerator(ai))))
+	mux.Handle("/v1/reviews/words", methodHandler(http.MethodPost, newWordFeedbackHandler(asWordTranscriber(ai))))
+	mux.Handle("/v1/practice/exercises", methodHandler(http.MethodPost, newPracticeExerciseHandler(asPracticeGenerator(ai))))
+	mux.Handle("/v1/practice/exercises/", methodHandler(http.MethodPost, newPracticeAttemptHandler(asPracticeGenerator(ai))))
 	mux.Handle("/v1/speech", methodHandler(http.MethodPost, newSpeechHandler(synthesizer)))
 	mux.Handle("/", http.FileServerFS(os.DirFS(webDir)))
 	return mux
+}
+
+func asReviewGenerator(ai TurnAI) ReviewGenerator {
+	generator, _ := ai.(ReviewGenerator)
+	return generator
+}
+
+func asWordTranscriber(ai TurnAI) WordTranscriber {
+	transcriber, _ := ai.(WordTranscriber)
+	return transcriber
+}
+
+func asPracticeGenerator(ai TurnAI) PracticeGenerator {
+	generator, _ := ai.(PracticeGenerator)
+	return generator
 }
 
 func methodHandler(method string, next http.Handler) http.Handler {

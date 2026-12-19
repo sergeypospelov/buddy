@@ -53,6 +53,31 @@ select { max-width: 240px; border: 1px solid #c9c4b8; border-radius: 8px; paddin
 .copy-message:focus-visible { outline: 3px solid #d27b38; outline-offset: 3px; }
 .message.buddy { padding-left: 28px; }
 .draft-message { max-width: 720px; margin: 0 auto 28px; padding: 14px 18px; border: 1px dashed #9b988e; border-radius: 12px; background: #f0eee7; }
+.review-panel { width: min(720px, 100%); margin: 0 auto 28px; padding: 22px; border: 1px solid #d5d0c4; border-radius: 14px; background: #fffefa; }
+.review-panel h2, .review-panel h3 { margin: 0 0 12px; }
+.review-panel h2 { font-size: 20px; }
+.review-panel h3 { font-size: 15px; }
+.review-panel p { margin: 8px 0 0; line-height: 1.45; }
+.review-panel blockquote { margin: 8px 0; font-size: 18px; font-weight: 650; }
+.review-example, .review-corrections { padding-top: 16px; }
+.review-correction { padding: 12px 0; border-top: 1px solid #e6e2d9; }
+.word-feedback, .word-disclosure { display: grid; gap: 8px; margin-top: 12px; }
+.word-feedback p, .word-disclosure p { margin: 0; }
+.word-disclosure { border-left: 3px solid #6574e8; padding: 12px; background: #f3f4fd; }
+.word-feedback button, .word-disclosure button { justify-self: start; }
+.practice-panel { margin-top: 20px; padding: 18px; border: 1px solid #d5d9f2; border-radius: 12px; background: #f8f8fd; }
+.practice-panel h2 { margin-top: 0; }
+.practice-panel blockquote { margin: 10px 0; }
+.practice-panel textarea { display: block; width: 100%; min-height: 100px; margin: 8px 0; }
+.practice-panel button { margin: 6px 8px 6px 0; }
+.practice-feedback { border-top: 1px solid #d5d9f2; margin-top: 14px; padding-top: 10px; }
+.practice-feedback h3 { margin-bottom: 6px; }
+.review-assessment { padding-top: 18px; border-top: 1px solid #e6e2d9; }
+.assessment-criteria { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.assessment-criterion { padding: 14px; border: 1px solid #e6e2d9; border-radius: 10px; }
+.assessment-criterion h4 { margin: 0 0 6px; font-size: 14px; }
+.assessment-criterion .assessment-score { color: #3e5b4b; font-size: 20px; font-weight: 750; }
+.assessment-criterion blockquote { font-size: 15px; font-weight: 500; }
 .draft-message .label { color: #77736a; }
 .draft-message p { margin: 0; color: #5f5c55; font-size: 19px; line-height: 1.5; }
 footer { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; border-top: 1px solid #dedbd2; padding-top: 20px; }
@@ -62,4 +87,4 @@ button.recording { background: #a64b3c; }
 button.cancel-recording { background: #6a665e; }
 footer span { color: #625f57; }
 footer small { width: 100%; color: #716d64; }
-@media (max-width: 560px) { .shell { padding: 20px 18px; } .conversation { padding-inline: 0; } .partner-options { flex-direction: column; } }
+@media (max-width: 560px) { .shell { padding: 20px 18px; } .conversation { padding-inline: 0; } .partner-options { flex-direction: column; } .assessment-criteria { grid-template-columns: 1fr; } }

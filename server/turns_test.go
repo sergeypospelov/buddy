@@ -49,7 +49,15 @@ func turnRequestWithLevel(t *testing.T, audio []byte, history, level string) *ht
 	return buildTurnRequest(t, audio, history, level, "multipart/form-data")
 }
 
+func turnRequestWithPartner(t *testing.T, audio []byte, history, partnerID string) *http.Request {
+	return buildTurnRequestWithPartner(t, audio, history, "", partnerID, "multipart/form-data")
+}
+
 func buildTurnRequest(t *testing.T, audio []byte, history, level, contentType string) *http.Request {
+	return buildTurnRequestWithPartner(t, audio, history, level, "", contentType)
+}
+
+func buildTurnRequestWithPartner(t *testing.T, audio []byte, history, level, partnerID, contentType string) *http.Request {
 	t.Helper()
 	var body bytes.Buffer
 	mw := multipart.NewWriter(&body)
@@ -62,10 +70,27 @@ func buildTurnRequest(t *testing.T, audio []byte, history, level, contentType st
 	if level != "" {
 		mw.WriteField("level", level)
 	}
+	if partnerID != "" {
+		mw.WriteField("partner_id", partnerID)
+	}
 	mw.Close()
 	req := httptest.NewRequest(http.MethodPost, "/v1/turns", &body)
 	req.Header.Set("Content-Type", contentType+"; boundary="+mw.Boundary())
 	return req
+}
+
+func TestTurnRoutesReplyToRequestedConversationPartner(t *testing.T) {
+	fake := &fakeAI{transcript: "Let's practise ordering coffee", reply: "What would you like?"}
+	recorder := httptest.NewRecorder()
+	newTurnHandler(fake).ServeHTTP(recorder, turnRequestWithPartner(t, []byte("audio"), `[]`, "barista"))
+	if recorder.Code != http.StatusOK || fake.partnerID != "barista" {
+		t.Fatalf("status=%d partner=%q body=%s", recorder.Code, fake.partnerID, recorder.Body.String())
+	}
+	bad := httptest.NewRecorder()
+	newTurnHandler(fake).ServeHTTP(bad, turnRequestWithPartner(t, []byte("audio"), `[]`, "unknown"))
+	if bad.Code != http.StatusBadRequest || !strings.Contains(bad.Body.String(), `"code":"invalid_partner"`) {
+		t.Fatalf("invalid partner status=%d body=%s", bad.Code, bad.Body.String())
+	}
 }
 
 func TestTurnSuccessIsolationAndOrder(t *testing.T) {

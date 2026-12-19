@@ -43,6 +43,7 @@ func TestSpeechConfigurationIsOptionalAndServerOnly(t *testing.T) {
 	}
 
 	t.Setenv("ELEVENLABS_API_KEY", "test-only-key")
+	t.Setenv("BUDDY_E2E_TTS", "1")
 	if got := speechSynthesizerFromEnv(); got == nil {
 		t.Fatal("server-side configuration with API key and voice ID is unavailable")
 	}

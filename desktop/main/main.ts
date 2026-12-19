@@ -1,11 +1,11 @@
-import { app, BrowserWindow, session } from 'electron';
+import { app, BrowserWindow, dialog, session } from 'electron';
 import type { MediaAccessPermissionRequest } from 'electron';
 
-import { BUDDY_ORIGIN, isTrustedAudioPermission, isTrustedNavigation } from './permission-policy';
+import { isTrustedAudioPermission, isTrustedNavigation, resolveBuddyOrigin } from './permission-policy';
 
 // Microphone access is granted only when both Electron permission paths agree:
 // the synchronous check and the asynchronous request.
-function applyPermissionPolicy(): void {
+function applyPermissionPolicy(buddyOrigin: string): void {
   const buddySession = session.defaultSession;
 
   buddySession.setPermissionRequestHandler((_contents, permission, callback, details) => {
@@ -16,7 +16,7 @@ function applyPermissionPolicy(): void {
         origin: details.requestingUrl,
         isMainFrame: details.isMainFrame,
         mediaTypes,
-      }),
+      }, buddyOrigin),
     );
   });
 
@@ -28,21 +28,21 @@ function applyPermissionPolicy(): void {
       // A missing media type means the frame did not disclose video; an explicit
       // `video` or `unknown` type is denied by the policy.
       mediaTypes: [details.mediaType ?? 'audio'],
-    });
+    }, buddyOrigin);
   });
 }
 
-function hardenWindow(win: BrowserWindow): void {
+function hardenWindow(win: BrowserWindow, buddyOrigin: string): void {
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
 
   const blockUntrustedNavigation = (event: Electron.Event, url: string) => {
-    if (!isTrustedNavigation(url)) event.preventDefault();
+    if (!isTrustedNavigation(url, buddyOrigin)) event.preventDefault();
   };
   win.webContents.on('will-navigate', blockUntrustedNavigation);
   win.webContents.on('will-redirect', blockUntrustedNavigation);
 }
 
-function createWindow(): void {
+function createWindow(buddyOrigin: string): void {
   const win = new BrowserWindow({
     width: 960,
     height: 720,
@@ -60,17 +60,23 @@ function createWindow(): void {
     },
   });
 
-  hardenWindow(win);
+  hardenWindow(win, buddyOrigin);
   win.once('ready-to-show', () => win.show());
-  void win.loadURL(`${BUDDY_ORIGIN}/`);
+  void win.loadURL(`${buddyOrigin}/`);
 }
 
 app.whenReady().then(() => {
-  applyPermissionPolicy();
-  createWindow();
+  const buddyOrigin = resolveBuddyOrigin(process.env.BUDDY_BACKEND_ORIGIN);
+  if (!buddyOrigin) {
+    dialog.showErrorBox('Buddy configuration error', 'BUDDY_BACKEND_ORIGIN must be an HTTPS origin, or an HTTP loopback origin for local development.');
+    app.quit();
+    return;
+  }
+  applyPermissionPolicy(buddyOrigin);
+  createWindow(buddyOrigin);
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    if (BrowserWindow.getAllWindows().length === 0) createWindow(buddyOrigin);
   });
 });
 
