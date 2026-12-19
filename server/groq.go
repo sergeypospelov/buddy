@@ -153,7 +153,29 @@ func (g *Groq) Reply(ctx context.Context, history []DialogueMessage, transcript 
 		Role    string `json:"role"`
 		Content string `json:"content"`
 	}
-	messages := []chatMessage{{Role: "system", Content: "You are a friendly conversational English practice partner. Continue the conversation naturally in English. Do not correct or explain the user's English; reply briefly with a conversational question or comment."}}
+	difficulty, _ := ctx.Value(difficultySettingKey).(string)
+	companion, _ := ctx.Value(companionSettingKey).(string)
+	exercise, _ := ctx.Value(exerciseSettingKey).(string)
+	systemPrompt := "You are a friendly conversational English practice partner. Continue the conversation naturally in English. Do not correct or explain the user's English; reply briefly with a conversational question or comment."
+	if companion == "barista" {
+		systemPrompt += " You play Mia, a warm barista. In the coffee-ordering context, accept the order and continue the coffee conversation."
+	} else if companion == "teacher" {
+		systemPrompt += " You play Tom, an encouraging English teacher. Suggest and practise useful phrases while staying conversational."
+	}
+	if difficulty == "advanced" {
+		systemPrompt += " Use varied vocabulary and moderately sophisticated sentence structures, while keeping the same topic."
+	} else {
+		systemPrompt += " Use short phrases and everyday vocabulary."
+	}
+	switch exercise {
+	case "past_tense":
+		systemPrompt += " This turn is focused on past-tense practice: ask the user to talk about yesterday or another past event, then give brief feedback on past-tense use."
+	case "vocabulary":
+		systemPrompt += " This turn is focused on vocabulary practice: introduce a useful natural phrase and ask the user to use it."
+	case "pronunciation":
+		systemPrompt += " This turn is focused on pronunciation practice: suggest a short phrase and give a concise, encouraging tip."
+	}
+	messages := []chatMessage{{Role: "system", Content: systemPrompt}}
 	for _, message := range history {
 		role := message.Role
 		if role == "buddy" {
