@@ -32,6 +32,11 @@ type DialogueMessage struct {
 	Text string `json:"text"`
 }
 
+type groqChatMessage struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
 type groqHTTPClient interface {
 	Do(*http.Request) (*http.Response, error)
 }
@@ -149,22 +154,65 @@ func (g *Groq) Transcribe(ctx context.Context, audio []byte) (string, error) {
 }
 
 func (g *Groq) Reply(ctx context.Context, history []DialogueMessage, transcript string) (string, error) {
-	type chatMessage struct {
-		Role    string `json:"role"`
-		Content string `json:"content"`
+	return g.ReplyWithOptions(ctx, history, transcript, turnOptions{})
+}
+
+func (g *Groq) ReplyWithOptions(ctx context.Context, history []DialogueMessage, transcript string, options turnOptions) (string, error) {
+	persona := "You are a friendly conversational English practice partner. Continue the conversation naturally in English. Do not correct or explain the user's English; reply briefly with a conversational question or comment."
+	switch options.Character {
+	case "barista":
+		persona = "You are Alex, a friendly barista helping the user practice ordering coffee in English. Stay in the coffee shop roleplay and ask natural follow-up questions."
+	case "teacher":
+		persona = "You are Sam, a patient English teacher. Practice conversation without interrupting to correct. Ask useful follow-up questions and keep the dialogue natural."
 	}
-	messages := []chatMessage{{Role: "system", Content: "You are a friendly conversational English practice partner. Continue the conversation naturally in English. Do not correct or explain the user's English; reply briefly with a conversational question or comment."}}
+	if options.Difficulty == "advanced" {
+		persona += " Use varied vocabulary and more complex but natural sentence structures, while staying on the same topic."
+	} else {
+		persona += " Use everyday vocabulary and short, clear sentences."
+	}
+	if topic := strings.TrimSpace(options.Topic); topic != "" {
+		persona += " A suggested warm-up topic is: " + topic + ". Follow it if relevant, but respond naturally to what the user actually says."
+	}
+	messages := []groqChatMessage{{Role: "system", Content: persona}}
 	for _, message := range history {
 		role := message.Role
 		if role == "buddy" {
 			role = "assistant"
 		}
-		messages = append(messages, chatMessage{Role: role, Content: message.Text})
+		messages = append(messages, groqChatMessage{Role: role, Content: message.Text})
 	}
-	messages = append(messages, chatMessage{Role: "user", Content: transcript})
+	messages = append(messages, groqChatMessage{Role: "user", Content: transcript})
+	return g.chat(ctx, messages)
+}
+
+func (g *Groq) Review(ctx context.Context, history []DialogueMessage) (ConversationReview, error) {
+	conversation, _ := json.Marshal(history)
+	prompt := `Review this English practice conversation. Analyze only the user's messages. Return only valid JSON with this shape: {"highlightQuote":"exact successful user quote or empty","highlightNote":"why it worked or empty","findings":[{"category":"grammar|tense|vocabulary|coherence|other","quote":"exact substring from a user message","correction":"natural correction","explanation":"brief explanation"}],"criteria":{"grammar":{"score":"1-5 or empty","example":"exact quote or empty","explanation":"brief","insufficient":false},"tense":{"score":"1-5 or empty","example":"exact quote or empty","explanation":"brief","insufficient":false},"vocabulary":{"score":"1-5 or empty","example":"exact quote or empty","explanation":"brief","insufficient":false},"coherence":{"score":"1-5 or empty","example":"exact quote or empty","explanation":"brief","insufficient":false}}}. Be encouraging. Do not invent mistakes: findings must contain a verbatim user quote, and an empty findings array is correct when no error is clear. Use insufficient=true and an empty score where there is not enough evidence. Do not treat uncertain speech recognition as a pronunciation error.\nConversation JSON: ` + string(conversation)
+	content, err := g.chat(ctx, []groqChatMessage{{Role: "system", Content: "You are a careful English tutor. Follow the requested JSON schema exactly."}, {Role: "user", Content: prompt}})
+	if err != nil {
+		return ConversationReview{}, err
+	}
+	content = strings.TrimSpace(strings.TrimPrefix(strings.TrimSuffix(content, "```"), "```json"))
+	var result ConversationReview
+	if err := json.Unmarshal([]byte(content), &result); err != nil {
+		return ConversationReview{}, ErrGroqResponse
+	}
+	if result.Findings == nil {
+		result.Findings = []ReviewFinding{}
+	}
+	return result, nil
+}
+
+func (g *Groq) Exercise(ctx context.Context, history []DialogueMessage, category, answer string) (string, error) {
+	conversation, _ := json.Marshal(history)
+	prompt := "The learner is practicing this specific difficulty: " + category + ". Prior conversation: " + string(conversation) + "\nTheir exercise answer is: " + answer + "\nGive concise feedback focused only on that difficulty. Say what worked, offer a correction if needed, then give one new retry prompt on the same difficulty. Do not claim an error unless the answer supports it."
+	return g.chat(ctx, []groqChatMessage{{Role: "system", Content: "You are a supportive English practice coach."}, {Role: "user", Content: prompt}})
+}
+
+func (g *Groq) chat(ctx context.Context, messages []groqChatMessage) (string, error) {
 	payload := struct {
-		Model    string        `json:"model"`
-		Messages []chatMessage `json:"messages"`
+		Model    string            `json:"model"`
+		Messages []groqChatMessage `json:"messages"`
 	}{chatModel, messages}
 	encoded, err := json.Marshal(payload)
 	if err != nil {
