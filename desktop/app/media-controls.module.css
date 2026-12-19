@@ -1,0 +1,6 @@
+.controls { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; width: 100%; }
+.controls label { color: #716d64; font-size: 13px; }
+.controls select { font-size: 13px; max-width: 230px; }
+.meter { height: 10px; flex: 1 1 110px; max-width: 160px; min-width: 60px; overflow: hidden; background: #e4e0d7; border-radius: 6px; }
+.fill { height: 100%; border-radius: 6px; background: #559c70; transition: width 80ms linear; }
+.level { font-size: 12px; min-width: 29px; text-align: right; font-variant-numeric: tabular-nums; }

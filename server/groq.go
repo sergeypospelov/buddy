@@ -148,12 +148,34 @@ func (g *Groq) Transcribe(ctx context.Context, audio []byte) (string, error) {
 	return strings.TrimSpace(*response.Text), nil
 }
 
+type chatMessage struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
 func (g *Groq) Reply(ctx context.Context, history []DialogueMessage, transcript string) (string, error) {
-	type chatMessage struct {
-		Role    string `json:"role"`
-		Content string `json:"content"`
+	return g.ReplyWithSettings(ctx, history, transcript, ConversationSettings{})
+}
+
+func conversationPrompt(settings ConversationSettings) string {
+	prompt := "You are a friendly conversational English practice partner. Continue the conversation naturally in English. Do not correct or explain the user's English; reply briefly with a conversational question or comment."
+	switch settings.Partner {
+	case "barista":
+		prompt = "You are an English-speaking barista named Alex. Treat the dialogue as a natural conversation with a customer at a cafe. Take orders, discuss drinks and food, and ask questions as a barista would. Do not correct the user's English during the conversation."
+	case "teacher":
+		prompt = "You are an English conversation teacher named Emma. Guide the practice naturally, offer roleplay or invite the learner to practise a relevant phrase. Do not correct or evaluate their English during the conversation."
 	}
-	messages := []chatMessage{{Role: "system", Content: "You are a friendly conversational English practice partner. Continue the conversation naturally in English. Do not correct or explain the user's English; reply briefly with a conversational question or comment."}}
+	switch settings.Level {
+	case "simple":
+		prompt += " Use short sentences, everyday vocabulary and simple grammar, suitable for a beginner."
+	case "advanced":
+		prompt += " Use natural, varied vocabulary and more complex sentence structures for an advanced learner, staying on the same topic."
+	}
+	return prompt
+}
+
+func (g *Groq) ReplyWithSettings(ctx context.Context, history []DialogueMessage, transcript string, settings ConversationSettings) (string, error) {
+	messages := []chatMessage{{Role: "system", Content: conversationPrompt(settings)}}
 	for _, message := range history {
 		role := message.Role
 		if role == "buddy" {
@@ -162,10 +184,18 @@ func (g *Groq) Reply(ctx context.Context, history []DialogueMessage, transcript 
 		messages = append(messages, chatMessage{Role: role, Content: message.Text})
 	}
 	messages = append(messages, chatMessage{Role: "user", Content: transcript})
+	return g.complete(ctx, messages, false)
+}
+
+func (g *Groq) complete(ctx context.Context, messages []chatMessage, jsonMode bool) (string, error) {
 	payload := struct {
-		Model    string        `json:"model"`
-		Messages []chatMessage `json:"messages"`
-	}{chatModel, messages}
+		Model          string            `json:"model"`
+		Messages       []chatMessage     `json:"messages"`
+		ResponseFormat map[string]string `json:"response_format,omitempty"`
+	}{Model: chatModel, Messages: messages}
+	if jsonMode {
+		payload.ResponseFormat = map[string]string{"type": "json_object"}
+	}
 	encoded, err := json.Marshal(payload)
 	if err != nil {
 		return "", fmt.Errorf("encode chat request: %w", err)
