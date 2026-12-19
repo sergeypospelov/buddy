@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -31,10 +32,17 @@ func run(addr, webDir string) error {
 	if _, err := os.Stat(filepath.Join(absWeb, "index.html")); err != nil {
 		return fmt.Errorf("web build not found in %s: %w (run \"cd desktop && npm run build:ui\")", absWeb, err)
 	}
+	handler, closeAuthStore, err := runtimeMux(absWeb, configuredTurnAI(), speechSynthesizerFromEnv())
+	if err != nil {
+		return err
+	}
+	if closeAuthStore != nil {
+		defer closeAuthStore()
+	}
 
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           newMux(absWeb),
+		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	log.Printf("Buddy server on http://%s, serving %s", addr, absWeb)
@@ -42,6 +50,10 @@ func run(addr, webDir string) error {
 }
 
 func newMux(webDir string) http.Handler {
+	return newMuxWithAI(webDir, configuredTurnAI())
+}
+
+func configuredTurnAI() TurnAI {
 	var ai TurnAI
 	if key := os.Getenv("GROQ_API_KEY"); key != "" {
 		ai = NewGroq(key)
@@ -49,7 +61,7 @@ func newMux(webDir string) http.Handler {
 	if ai == nil {
 		ai = e2eAI()
 	}
-	return newMuxWithAI(webDir, ai)
+	return ai
 }
 
 func newMuxWithAI(webDir string, ai TurnAI) http.Handler {
@@ -57,6 +69,46 @@ func newMuxWithAI(webDir string, ai TurnAI) http.Handler {
 }
 
 func newMuxWithServices(webDir string, ai TurnAI, synthesizer SpeechSynthesizer) http.Handler {
+	handler, _, err := runtimeMuxWithAuth(webDir, ai, synthesizer, nil)
+	if err != nil {
+		panic(err)
+	}
+	return handler
+}
+
+func runtimeMux(webDir string, ai TurnAI, synthesizer SpeechSynthesizer) (http.Handler, func(), error) {
+	if auth, enabled := e2eAuthFromEnv(); enabled {
+		handler, _, err := runtimeMuxWithAuth(webDir, ai, synthesizer, auth)
+		return handler, nil, err
+	}
+	config, err := loadAuthConfigFromEnv()
+	if err != nil {
+		return nil, nil, err
+	}
+	if !config.Enabled {
+		handler, _, err := runtimeMuxWithAuth(webDir, ai, synthesizer, nil)
+		return handler, nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	store, err := OpenPostgresAccountStore(ctx, config.DatabaseURL)
+	if err != nil {
+		return nil, nil, err
+	}
+	oidcClient, err := NewDiscoveredOIDCClient(ctx, config.Issuer)
+	if err != nil {
+		_ = store.Close()
+		return nil, nil, err
+	}
+	handler, _, err := runtimeMuxWithAuth(webDir, ai, synthesizer, NewAuthService(config, store, oidcClient))
+	if err != nil {
+		_ = store.Close()
+		return nil, nil, err
+	}
+	return handler, func() { _ = store.Close() }, nil
+}
+
+func runtimeMuxWithAuth(webDir string, ai TurnAI, synthesizer SpeechSynthesizer, auth *AuthService) (http.Handler, *http.ServeMux, error) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", handleHealth)
 	mux.Handle("/v1/partners", methodHandler(http.MethodGet, newPartnersHandler()))
@@ -68,7 +120,13 @@ func newMuxWithServices(webDir string, ai TurnAI, synthesizer SpeechSynthesizer)
 	mux.Handle("/v1/practice/exercises/", methodHandler(http.MethodPost, newPracticeAttemptHandler(asPracticeGenerator(ai))))
 	mux.Handle("/v1/speech", methodHandler(http.MethodPost, newSpeechHandler(synthesizer)))
 	mux.Handle("/", http.FileServerFS(os.DirFS(webDir)))
-	return mux
+	if auth == nil {
+		registerDisabledAuth(mux)
+	} else {
+		auth.Register(mux)
+		registerE2EAuthRoutes(mux, auth.OIDC)
+	}
+	return mux, mux, nil
 }
 
 func asReviewGenerator(ai TurnAI) ReviewGenerator {

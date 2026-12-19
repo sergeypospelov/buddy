@@ -50,6 +50,19 @@ type PracticeView = {
   error?: string;
   retryKind?: 'exercise' | 'answer';
 };
+type AccountView = {
+  id: string;
+  email: string;
+  display_name: string;
+  response_difficulty: SpeechLevel;
+  conversation_partner: string;
+};
+
+declare global {
+  interface Window {
+    buddyAuth?: { signIn: () => Promise<void> };
+  }
+}
 
 const assessmentCriteria = [
   ['grammar', 'Грамматика'],
@@ -90,6 +103,27 @@ function resampleTo16k(input: Float32Array, sampleRate: number): Float32Array {
   return output;
 }
 
+function isElectronClient(): boolean {
+  return typeof window !== 'undefined' && (Boolean(window.buddyAuth) || /\bElectron\//.test(navigator.userAgent));
+}
+
+function isBrowserHTTPSMode(): boolean {
+  return typeof window !== 'undefined' && !isElectronClient() && window.location.protocol === 'https:';
+}
+
+function isRemoteInsecureBrowser(): boolean {
+  if (typeof window === 'undefined' || isElectronClient() || window.isSecureContext) return false;
+  const host = window.location.hostname.toLowerCase();
+  return host !== 'localhost' && host !== '127.0.0.1' && host !== '[::1]' && host !== '::1';
+}
+
+function readCookie(name: string): string {
+  if (typeof document === 'undefined') return '';
+  const prefix = `${name}=`;
+  const item = document.cookie.split(';').map((part) => part.trim()).find((part) => part.startsWith(prefix));
+  return item ? decodeURIComponent(item.slice(prefix.length)) : '';
+}
+
 export default function Home() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [review, setReview] = useState<Review | null>(null);
@@ -107,11 +141,16 @@ export default function Home() {
   const [partners, setPartners] = useState<Partner[]>([]);
   const [selectedPartnerId, setSelectedPartnerId] = useState('teacher');
   const [status, setStatus] = useState<Status>('ready');
-  const [notice, setNotice] = useState('Речь распознаётся на устройстве. Текст диалога передаётся в Groq для генерации ответа. При первом запуске распознавания модель загружается один раз.');
+  const [notice, setNotice] = useState('Buddy готов к разговору.');
   const [failedReply, setFailedReply] = useState<FailedReply | null>(null);
   const [failedRemoteTurn, setFailedRemoteTurn] = useState<FailedRemoteTurn | null>(null);
   const [copyNotice, setCopyNotice] = useState('');
   const [difficulty, setDifficulty] = useState<SpeechLevel>('simple');
+  const [account, setAccount] = useState<AccountView | null>(null);
+  const [accountReady, setAccountReady] = useState(false);
+  const [accountStatus, setAccountStatus] = useState<'loading' | 'signed-out' | 'signing-in' | 'signed-in'>('loading');
+  const [accountNotice, setAccountNotice] = useState('');
+  const [browserMicRecovery, setBrowserMicRecovery] = useState(false);
   const [suggestedQuestion, setSuggestedQuestion] = useState('');
   const [micOpen, setMicOpen] = useState(false);
   const [devices, setDevices] = useState<AudioInput[]>([]);
@@ -155,6 +194,38 @@ export default function Home() {
   const recognitionSilencer = useRef<GainNode | null>(null);
   const recordingHistory = useRef<DialogueMessage[]>([]);
   const finalized = useRef(false);
+  const activeAccountID = useRef<string | null>(null);
+
+  const clearAccountConversation = () => {
+    setMessages([]);
+    setReview(null);
+    setReviewLoading(false);
+    setReviewError('');
+    setWordDisclosureId(null);
+    setWordFeedbackByFinding({});
+    setWordFeedbackLoadingId(null);
+    setWordFeedbackError({});
+    setPractice(null);
+    setFailedReply(null);
+    setFailedRemoteTurn(null);
+    setSpeechErrors({});
+    speechRequest.current?.abort();
+    speechRequest.current = null;
+    try { speechSource.current?.stop(); } catch { /* playback may already have ended */ }
+    speechSource.current = null;
+    speechBuffers.current.clear();
+    sourceAudioBuffers.current.clear();
+    sourceAudio.current.clear();
+    pendingRecordedAudio.current = null;
+    setSpeechPlayingId(null);
+    setSpeechPendingId(null);
+    setSpeechMouth(null);
+    setDifficulty('simple');
+    setSelectedPartnerId('teacher');
+    setSuggestedQuestion('');
+    setTranscriptionFailed(false);
+    messageSequence.current = 0;
+  };
 
   const stopMeter = (updateState = true) => {
     if (meterFrame.current !== null) cancelAnimationFrame(meterFrame.current);
@@ -275,7 +346,7 @@ export default function Home() {
   const selectedDeviceAvailable = !selectedDeviceId || devices.some((device) => device.deviceId === selectedDeviceId);
 
   useEffect(() => {
-    if (!micOpen || status !== 'ready' || !selectedDeviceId || !selectedDeviceAvailable) return;
+    if (isBrowserHTTPSMode() || isRemoteInsecureBrowser() || !micOpen || status !== 'ready' || !selectedDeviceId || !selectedDeviceAvailable) return;
     let disposed = false;
     const constraints: MediaStreamConstraints = {
       audio: { deviceId: { exact: selectedDeviceId } },
@@ -483,7 +554,7 @@ export default function Home() {
       body.append('history', JSON.stringify(turn.history));
       body.append('level', turn.level);
       body.append('partner_id', turn.partnerId);
-      const response = await fetch('/v1/turns', { method: 'POST', body });
+      const response = await fetch('/v1/turns', { method: 'POST', body, credentials: 'same-origin' });
       if (!response.ok) throw new Error('remote turn failed');
       const result = await response.json() as { transcript: string; reply: string };
       const transcript = result.transcript?.trim();
@@ -755,6 +826,35 @@ export default function Home() {
       setNotice('Выбранный микрофон недоступен. Выберите другое устройство.');
       return;
     }
+    const browserMode = isBrowserHTTPSMode();
+    if (isRemoteInsecureBrowser()) {
+      setBrowserMicRecovery(false);
+      setNotice('Для записи откройте Buddy по HTTPS. Браузер не разрешает микрофон на этом адресе.');
+      return;
+    }
+    if (browserMode) {
+      if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+        setBrowserMicRecovery(false);
+        setNotice('Для записи откройте Buddy по HTTPS в поддерживаемом браузере: доступ к микрофону здесь недоступен.');
+        return;
+      }
+      if (typeof MediaRecorder === 'undefined' || typeof AudioContext === 'undefined') {
+        setBrowserMicRecovery(false);
+        setNotice('Этот браузер не поддерживает запись аудио. Откройте Buddy в актуальном браузере и попробуйте снова.');
+        return;
+      }
+      const browserMimeType = ['audio/webm;codecs=opus', 'audio/webm'].find((type) => MediaRecorder.isTypeSupported(type));
+      if (!browserMimeType) {
+        setBrowserMicRecovery(false);
+        setNotice('Этот браузер не может записать поддерживаемый аудиофайл. Откройте Buddy в актуальном браузере.');
+        return;
+      }
+      setBrowserMicRecovery(false);
+    }
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setNotice('Браузер не предоставляет доступ к микрофону. Используйте поддерживаемый браузер.');
+      return;
+    }
     stopSpeechPlayback();
     releasePreview();
     setMicOpen(false);
@@ -786,10 +886,13 @@ export default function Home() {
       });
       monitorStream(stream);
 
-      const worker = recognitionWorker.current ?? new Worker(new URL('../workers/speech-recognition.worker.ts', import.meta.url), { type: 'module' });
-      recognitionWorker.current = worker;
-      activeRecognitionSession.current = token;
-      worker.onmessage = (event: MessageEvent<{ type: string; text?: string; progress?: number }>) => {
+      let activeWorker: Worker | null = null;
+      if (!browserMode) {
+        const worker = recognitionWorker.current ?? new Worker(new URL('../workers/speech-recognition.worker.ts', import.meta.url), { type: 'module' });
+        recognitionWorker.current = worker;
+        activeWorker = worker;
+        activeRecognitionSession.current = token;
+        worker.onmessage = (event: MessageEvent<{ type: string; text?: string; progress?: number }>) => {
         const message = event.data as { type: string; text?: string; progress?: number; session?: number };
         if (message.session !== sessionToken.current || cancelled.current) return;
         if (message.type === 'loading') {
@@ -815,42 +918,43 @@ export default function Home() {
         if (message.type === 'error') {
           cancelRecording(message.text || 'Локальное распознавание завершилось ошибкой. Попробуйте ещё раз.');
         }
-      };
-      worker.onerror = () => {
-        if (recognitionWorker.current === worker) recognitionWorker.current = null;
-        worker.terminate();
-        cancelRecording('Не удалось запустить локальное распознавание. Попробуйте ещё раз.');
-      };
-      worker.postMessage({ type: 'start', session: token });
+        };
+        worker.onerror = () => {
+          if (recognitionWorker.current === worker) recognitionWorker.current = null;
+          worker.terminate();
+          cancelRecording('Не удалось запустить локальное распознавание. Попробуйте ещё раз.');
+        };
+        worker.postMessage({ type: 'start', session: token });
 
-      const context = new AudioContext({ sampleRate: 16000 });
-      recognitionContext.current = context;
-      await context.resume();
-      if (pendingStart.current?.token !== token || (fromSpace && !spaceHeld.current)) {
-        discardRecognition();
-        releaseRecording();
-        recordingStream.current?.getTracks().forEach((track) => track.stop());
-        recordingStream.current = null;
-        return;
+        const context = new AudioContext({ sampleRate: 16000 });
+        recognitionContext.current = context;
+        await context.resume();
+        if (pendingStart.current?.token !== token || (fromSpace && !spaceHeld.current)) {
+          discardRecognition();
+          releaseRecording();
+          recordingStream.current?.getTracks().forEach((track) => track.stop());
+          recordingStream.current = null;
+          return;
+        }
+        const source = context.createMediaStreamSource(stream);
+        const processor = context.createScriptProcessor(1024, 1, 1);
+        const silencer = context.createGain();
+        silencer.gain.value = 0;
+        recognitionSource.current = source;
+        recognitionProcessor.current = processor;
+        recognitionSilencer.current = silencer;
+        processor.onaudioprocess = (event) => {
+          if (token !== sessionToken.current || cancelled.current || recognitionWorker.current !== worker) return;
+          const samples = resampleTo16k(event.inputBuffer.getChannelData(0), context.sampleRate);
+          if (samples.length) worker.postMessage({ type: 'audio', session: token, samples }, [samples.buffer]);
+        };
+        source.connect(processor);
+        processor.connect(silencer);
+        silencer.connect(context.destination);
       }
       pendingStart.current = null;
-      const source = context.createMediaStreamSource(stream);
-      const processor = context.createScriptProcessor(1024, 1, 1);
-      const silencer = context.createGain();
-      silencer.gain.value = 0;
-      recognitionSource.current = source;
-      recognitionProcessor.current = processor;
-      recognitionSilencer.current = silencer;
-      processor.onaudioprocess = (event) => {
-        if (token !== sessionToken.current || cancelled.current || recognitionWorker.current !== worker) return;
-        const samples = resampleTo16k(event.inputBuffer.getChannelData(0), context.sampleRate);
-        if (samples.length) worker.postMessage({ type: 'audio', session: token, samples }, [samples.buffer]);
-      };
-      source.connect(processor);
-      processor.connect(silencer);
-      silencer.connect(context.destination);
-
-      const mediaRecorder = new MediaRecorder(stream);
+      const browserMimeType = browserMode ? ['audio/webm;codecs=opus', 'audio/webm'].find((type) => MediaRecorder.isTypeSupported(type)) : undefined;
+      const mediaRecorder = browserMimeType ? new MediaRecorder(stream, { mimeType: browserMimeType }) : new MediaRecorder(stream);
       chunks.current = [];
       mediaRecorder.ondataavailable = (event) => { if (event.data.size) chunks.current.push(event.data); };
       mediaRecorder.onerror = () => {
@@ -875,8 +979,24 @@ export default function Home() {
           setNotice('Не удалось записать звук. Попробуйте ещё раз.');
           return;
         }
+        if (browserMode) {
+          const history = recordingHistory.current.map(({ role, text }) => ({ role, text }));
+          const messageId = createMessageId();
+          const turn: FailedRemoteTurn = { audio: audioBlob, history, level: recordingLevel.current, partnerId: recordingPartnerId.current, messageId };
+          sourceAudio.current.set(messageId, audioBlob);
+          setReview(null);
+          setReviewError('');
+          setFailedReply(null);
+          setWordFeedbackByFinding({});
+          setWordFeedbackError({});
+          setWordDisclosureId(null);
+          setPractice(null);
+          setMessages((current) => [...current, { id: messageId, role: 'user', text: 'Распознаём запись на сервере Buddy…' }]);
+          setFailedRemoteTurn(turn);
+          void sendRemoteTurn(turn);
+          return;
+        }
         pendingRecordedAudio.current = audioBlob;
-        const activeWorker = recognitionWorker.current;
         if (!activeWorker) {
           pendingRecordedAudio.current = null;
           setStatus('ready');
@@ -892,7 +1012,7 @@ export default function Home() {
       mediaRecorder.start();
       setStatus('recording');
       setNotice('Идёт запись. Отпустите пробел или нажмите «Остановить и отправить».');
-    } catch {
+    } catch (error) {
       if (token !== sessionToken.current) {
         discardRecognition();
         releaseRecording();
@@ -902,12 +1022,126 @@ export default function Home() {
       discardRecognition();
       releaseRecording();
       setStatus('ready');
-      setNotice('Не удалось включить микрофон. Разрешите Buddy доступ: Системные настройки macOS → Конфиденциальность и безопасность → Микрофон.');
+      if (browserMode && error instanceof DOMException && (error.name === 'NotAllowedError' || error.name === 'PermissionDeniedError')) {
+        setBrowserMicRecovery(true);
+        setNotice('Браузер не разрешил микрофон. В настройках сайта разрешите доступ к микрофону для Buddy, затем повторите запись.');
+      } else if (browserMode) {
+        setBrowserMicRecovery(true);
+        setNotice('Не удалось открыть микрофон. Проверьте разрешение и подключение устройства, затем повторите запись.');
+      } else {
+        setNotice('Не удалось включить микрофон. Разрешите Buddy доступ: Системные настройки macOS → Конфиденциальность и безопасность → Микрофон.');
+      }
+    }
+  };
+
+  const loadAccount = async (): Promise<AccountView | null> => {
+    const response = await fetch('/v1/account', { credentials: 'same-origin', cache: 'no-store' });
+    if (response.status === 401) {
+      if (activeAccountID.current) clearAccountConversation();
+      activeAccountID.current = null;
+      setAccount(null);
+      setAccountReady(false);
+      setAccountStatus('signed-out');
+      return null;
+    }
+    if (!response.ok) throw new Error('account unavailable');
+    const restored = await response.json() as AccountView;
+    if (!restored.id || !['simple', 'advanced'].includes(restored.response_difficulty)) throw new Error('invalid account response');
+    if (activeAccountID.current && activeAccountID.current !== restored.id) clearAccountConversation();
+    activeAccountID.current = restored.id;
+    setDifficulty(restored.response_difficulty);
+    setSelectedPartnerId(restored.conversation_partner);
+    setAccount(restored);
+    setAccountReady(true);
+    setAccountStatus('signed-in');
+    setAccountNotice('');
+    return restored;
+  };
+
+  const saveAccountSettings = async (nextDifficulty: SpeechLevel, nextPartner: string) => {
+    if (!account || !accountReady) return;
+    const csrf = readCookie('buddy_csrf');
+    if (!csrf) {
+      setAccountNotice('Не удалось проверить сессию. Обновите страницу и войдите снова.');
+      return;
+    }
+    try {
+      const response = await fetch('/v1/account/settings', {
+        method: 'PUT',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', 'X-Buddy-CSRF': csrf },
+        body: JSON.stringify({ response_difficulty: nextDifficulty, conversation_partner: nextPartner }),
+      });
+      if (response.status === 401) {
+        await loadAccount();
+        return;
+      }
+      if (!response.ok) throw new Error('settings update failed');
+      setAccountNotice('Настройки аккаунта сохранены.');
+    } catch {
+      setAccountNotice('Не удалось сохранить настройки аккаунта. Проверьте подключение и повторите изменение.');
+    }
+  };
+
+  const signIn = async () => {
+    setAccountNotice('');
+    setAccountStatus('signing-in');
+    if (window.buddyAuth) {
+      try {
+        await window.buddyAuth.signIn();
+        await loadAccount();
+      } catch {
+        setAccountStatus('signed-out');
+        setAccountNotice('Не удалось войти. Проверьте подключение и попробуйте ещё раз.');
+      }
+      return;
+    }
+    if (isElectronClient()) {
+      setAccountStatus('signed-out');
+      setAccountNotice('Вход недоступен. Перезапустите приложение и попробуйте снова.');
+      return;
+    }
+    window.location.assign('/v1/auth/login');
+  };
+
+  const signOut = async () => {
+    if (!account) return;
+    const csrf = readCookie('buddy_csrf');
+    if (!csrf) {
+      setAccountNotice('Не удалось завершить сессию. Обновите страницу и повторите выход.');
+      return;
+    }
+    try {
+      const response = await fetch('/v1/auth/logout', {
+        method: 'POST', credentials: 'same-origin', headers: { 'X-Buddy-CSRF': csrf },
+      });
+      if (!response.ok && response.status !== 401) throw new Error('logout failed');
+      clearAccountConversation();
+      activeAccountID.current = null;
+      setAccount(null);
+      setAccountReady(false);
+      setAccountStatus('signed-out');
+      setAccountNotice('Вы вышли из аккаунта.');
+    } catch {
+      setAccountNotice('Не удалось выйти. Проверьте подключение и повторите попытку.');
     }
   };
 
   useEffect(() => {
-    if (window.location.protocol === 'https:') setNotice('Речь распознаётся и обрабатывается на HTTPS-бэкенде Buddy. Ключи речевых провайдеров остаются на сервере.');
+    let disposed = false;
+    void loadAccount().catch(() => {
+      if (disposed) return;
+      setAccount(null);
+      setAccountReady(false);
+      setAccountStatus('signed-out');
+      setAccountNotice('Не удалось проверить аккаунт. Попробуйте обновить страницу.');
+    });
+    return () => { disposed = true; };
+  }, []);
+
+  useEffect(() => {
+    if (isBrowserHTTPSMode()) setNotice('Запись и обработка речи выполняются на HTTPS-бэкенде Buddy. Ключи речевых провайдеров остаются на сервере.');
+    else if (window.location.protocol === 'https:') setNotice('Речь распознаётся на устройстве, ответ готовит HTTPS-бэкенд Buddy. Ключи речевых провайдеров остаются на сервере.');
     void fetch('/healthz').then((response) => {
       if (!response.ok) throw new Error('health check failed');
     }).catch(() => setNotice('Сервер Buddy недоступен. Запустите Go-сервис и откройте Buddy снова.'));
@@ -1045,8 +1279,19 @@ export default function Home() {
         <img src="/brand/bear.webp" width="51" height="56" alt="" />
         <img src="/brand/buddy.svg" width="116" height="40" alt="" />
       </h1>
+      <div className="account-controls" aria-label="Аккаунт" aria-busy={accountStatus === 'loading' || accountStatus === 'signing-in'}>
+        {accountStatus === 'loading' ? <span>Проверяем аккаунт…</span> : account ? <>
+          <span>{account.display_name || account.email}</span>
+          <button type="button" onClick={() => void signOut()} disabled={status !== 'ready'}>Выйти</button>
+        </> : <button type="button" onClick={() => void signIn()} disabled={accountStatus === 'signing-in' || status !== 'ready'}>{accountStatus === 'signing-in' ? 'Входим…' : 'Войти'}</button>}
+        {accountNotice && <small role="status">{accountNotice}</small>}
+      </div>
       <label className="difficulty-control">Уровень ответов
-        <select aria-label="Уровень речи Buddy" value={difficulty} onChange={(event) => setDifficulty(event.target.value as SpeechLevel)}>
+        <select aria-label="Уровень речи Buddy" value={difficulty} onChange={(event) => {
+          const next = event.target.value as SpeechLevel;
+          setDifficulty(next);
+          void saveAccountSettings(next, selectedPartnerId);
+        }}>
           <option value="simple">Простой</option>
           <option value="advanced">Сложный</option>
         </select>
@@ -1054,7 +1299,7 @@ export default function Home() {
       <button disabled={status === 'recording'} onClick={() => {
         const next = !micOpen;
         setMicOpen(next);
-        if (next) void refreshDevices(true);
+        if (next) void refreshDevices(isElectronClient());
         else releasePreview();
       }}>{micOpen ? 'Скрыть микрофоны' : 'Настроить микрофон'}</button>
       {historyFull && <button onClick={startNewConversation}>Новый разговор</button>}
@@ -1070,7 +1315,10 @@ export default function Home() {
           type="button"
           aria-pressed={selectedPartnerId === partner.id}
           disabled={status !== 'ready'}
-          onClick={() => setSelectedPartnerId(partner.id)}
+          onClick={() => {
+            setSelectedPartnerId(partner.id);
+            void saveAccountSettings(difficulty, partner.id);
+          }}
         >
           <img src={partner.avatar} width="56" height="56" alt="" />
           <span className="partner-details"><strong>{partner.name}</strong><small>{partner.description}</small></span>
@@ -1194,6 +1442,6 @@ export default function Home() {
       {practice.error && <button type="button" onClick={() => practice.retryKind === 'answer' ? submitPracticeAnswer() : retryPracticeExercise()} disabled={practice.loading}>{practice.retryKind === 'answer' ? 'Повторить проверку' : 'Повторить упражнение'}</button>}
       {practice.feedback && practice.can_retry && <button type="button" onClick={retryPracticeExercise} disabled={practice.loading}>{practice.loading ? 'Готовим повтор…' : 'Повторить попытку'}</button>}
     </section>}
-    <footer><button className={status === 'recording' ? 'recording' : ''} onClick={() => status === 'recording' ? stopRecording() : void startRecording()} disabled={status === 'waiting' || reviewLoading || Boolean(failedRemoteTurn) || historyFull || !selectedDeviceAvailable}>{status === 'recording' ? 'Остановить и отправить' : 'Записать'}</button>{status === 'recording' && <button className="cancel-recording" onClick={() => cancelRecording('Запись отменена.')}>Отменить</button>}{failedRemoteTurn && <button onClick={retryRemoteTurn} disabled={status !== 'ready'}>Повторить отправку</button>}{failedReply && <button onClick={retryReply} disabled={status !== 'ready'}>Повторить генерацию</button>}{transcriptionFailed && <button onClick={() => { setTranscriptionFailed(false); setNotice('Запишите реплику заново.'); }}>Записать заново</button>}<div className="mic-meter" role="progressbar" aria-label="Уровень сигнала микрофона" aria-valuemin={0} aria-valuemax={100} aria-valuenow={meterLevel} data-active={meterLevel > 0}><div className="mic-meter-fill" style={{ width: `${meterLevel}%` }} /></div><span>{status === 'recording' ? 'Говорите по-английски. Черновик обновляется во время записи.' : 'Зажмите пробел, чтобы говорить. Отпустите, чтобы остановить запись.'}</span>{notice && <small>{notice}</small>}{copyNotice && <small role="status">{copyNotice}</small>}</footer>
+    <footer><button className={status === 'recording' ? 'recording' : ''} onClick={() => status === 'recording' ? stopRecording() : void startRecording()} disabled={status === 'waiting' || reviewLoading || Boolean(failedRemoteTurn) || historyFull || !selectedDeviceAvailable}>{status === 'recording' ? 'Остановить и отправить' : 'Записать'}</button>{browserMicRecovery && isBrowserHTTPSMode() && <button type="button" onClick={() => void startRecording()} disabled={status !== 'ready' || !selectedDeviceAvailable}>Повторить после разрешения</button>}{status === 'recording' && <button className="cancel-recording" onClick={() => cancelRecording('Запись отменена.')}>Отменить</button>}{failedRemoteTurn && <button onClick={retryRemoteTurn} disabled={status !== 'ready'}>Повторить отправку</button>}{failedReply && <button onClick={retryReply} disabled={status !== 'ready'}>Повторить генерацию</button>}{transcriptionFailed && <button onClick={() => { setTranscriptionFailed(false); setNotice('Запишите реплику заново.'); }}>Записать заново</button>}<div className="mic-meter" role="progressbar" aria-label="Уровень сигнала микрофона" aria-valuemin={0} aria-valuemax={100} aria-valuenow={meterLevel} data-active={meterLevel > 0}><div className="mic-meter-fill" style={{ width: `${meterLevel}%` }} /></div><span>{status === 'recording' ? (isBrowserHTTPSMode() ? 'Говорите по-английски. Запись отправится на HTTPS-бэкенд Buddy.' : 'Говорите по-английски. Черновик обновляется во время записи.') : 'Зажмите пробел, чтобы говорить. Отпустите, чтобы остановить запись.'}</span>{notice && <small>{notice}</small>}{copyNotice && <small role="status">{copyNotice}</small>}</footer>
   </main>;
 }

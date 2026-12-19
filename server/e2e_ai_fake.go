@@ -7,10 +7,13 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
 	"sync"
+	"time"
 )
 
 type e2eFakeAI struct {
@@ -28,6 +31,251 @@ type e2eFakeAI struct {
 	failedAudio       [sha256.Size]byte
 	failedHistory     []DialogueMessage
 	empty             bool
+}
+
+type e2eAccountStore struct {
+	mu           sync.Mutex
+	transactions map[string]AuthTransaction
+	identities   map[string]string
+	accounts     map[string]Account
+	sessions     map[string]BuddySession
+}
+
+func newE2EAccountStore() *e2eAccountStore {
+	return &e2eAccountStore{
+		transactions: make(map[string]AuthTransaction),
+		identities:   make(map[string]string),
+		accounts:     make(map[string]Account),
+		sessions:     make(map[string]BuddySession),
+	}
+}
+
+func (s *e2eAccountStore) SaveAuthTransaction(_ context.Context, transaction AuthTransaction) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, exists := s.transactions[transaction.StateHash]; exists {
+		return errors.New("duplicate e2e state")
+	}
+	s.transactions[transaction.StateHash] = transaction
+	return nil
+}
+
+func (s *e2eAccountStore) ConsumeAuthTransaction(_ context.Context, hash string) (AuthTransaction, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	transaction, exists := s.transactions[hash]
+	if !exists {
+		return AuthTransaction{}, errInvalidAuthState
+	}
+	delete(s.transactions, hash)
+	return transaction, nil
+}
+
+func (s *e2eAccountStore) FindOrCreateAccount(_ context.Context, issuer, subject, email, displayName string) (Account, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	identity := issuer + "\x00" + subject
+	accountID, exists := s.identities[identity]
+	if !exists {
+		var err error
+		accountID, err = newAccountID()
+		if err != nil {
+			return Account{}, err
+		}
+		s.identities[identity] = accountID
+		s.accounts[accountID] = Account{ID: accountID, ResponseDifficulty: "simple", ConversationPartner: "teacher"}
+	}
+	account := s.accounts[accountID]
+	account.Email, account.DisplayName = email, displayName
+	s.accounts[accountID] = account
+	return account, nil
+}
+
+func (s *e2eAccountStore) CreateSession(_ context.Context, session BuddySession) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sessions[session.SessionHash] = session
+	return nil
+}
+
+func (s *e2eAccountStore) LookupSession(_ context.Context, hash string, now time.Time) (BuddySession, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	session, exists := s.sessions[hash]
+	if !exists || session.ExpiresAt.Before(now) || session.RevokedAt != nil {
+		return BuddySession{}, errInvalidSession
+	}
+	return session, nil
+}
+
+func (s *e2eAccountStore) RevokeSession(_ context.Context, hash string, now time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	session, exists := s.sessions[hash]
+	if !exists || session.RevokedAt != nil {
+		return errInvalidSession
+	}
+	session.RevokedAt = &now
+	s.sessions[hash] = session
+	return nil
+}
+
+func (s *e2eAccountStore) GetAccount(_ context.Context, id string) (Account, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	account, exists := s.accounts[id]
+	if !exists {
+		return Account{}, errAccountNotFound
+	}
+	return account, nil
+}
+
+func (s *e2eAccountStore) UpdateAccountSettings(_ context.Context, id, difficulty, partner string, _ time.Time) (Account, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	account, exists := s.accounts[id]
+	if !exists {
+		return Account{}, errAccountNotFound
+	}
+	account.ResponseDifficulty, account.ConversationPartner = difficulty, partner
+	s.accounts[id] = account
+	return account, nil
+}
+
+type e2eOIDCTransaction struct {
+	clientID, redirectURI, nonce, challenge string
+	subject, email, displayName            string
+	used                                    bool
+}
+
+type e2eOIDCClient struct {
+	issuer       string
+	mu           sync.Mutex
+	transactions map[string]e2eOIDCTransaction
+}
+
+func (c *e2eOIDCClient) AuthorizationURL(clientID, redirectURI, state, nonce, challenge string) (string, error) {
+	code := "fake-code-" + state
+	c.mu.Lock()
+	c.transactions[code] = e2eOIDCTransaction{clientID: clientID, redirectURI: redirectURI, nonce: nonce, challenge: challenge}
+	c.mu.Unlock()
+	query := url.Values{}
+	query.Set("client_id", clientID)
+	query.Set("redirect_uri", redirectURI)
+	query.Set("response_type", "code")
+	query.Set("state", state)
+	query.Set("nonce", nonce)
+	query.Set("code_challenge", challenge)
+	query.Set("code_challenge_method", "S256")
+	return "/__e2e/oidc/authorize?" + query.Encode(), nil
+}
+
+func (c *e2eOIDCClient) ExchangeCode(_ context.Context, clientID, _ string, code, redirectURI, verifier string) (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	transaction, exists := c.transactions[code]
+	if !exists || transaction.used || clientID != transaction.clientID || redirectURI != transaction.redirectURI || pkceChallenge(verifier) != transaction.challenge {
+		return "", errors.New("fake OIDC code exchange rejected")
+	}
+	transaction.used = true
+	c.transactions[code] = transaction
+	return code, nil
+}
+
+func (c *e2eOIDCClient) VerifyIDToken(_ context.Context, rawIDToken, clientID, nonce string) (VerifiedIdentity, error) {
+	c.mu.Lock()
+	transaction, exists := c.transactions[rawIDToken]
+	c.mu.Unlock()
+	if !exists || !transaction.used || clientID != transaction.clientID || nonce != transaction.nonce {
+		return VerifiedIdentity{}, errors.New("fake OIDC ID token rejected")
+	}
+	if transaction.subject == "" {
+		transaction.subject = "e2e-google-subject"
+	}
+	if transaction.email == "" {
+		transaction.email = "e2e@example.test"
+	}
+	if transaction.displayName == "" {
+		transaction.displayName = "E2E Buddy User"
+	}
+	return VerifiedIdentity{Issuer: c.issuer, Subject: transaction.subject, Email: transaction.email, DisplayName: transaction.displayName}, nil
+}
+
+func (c *e2eOIDCClient) authorize(w http.ResponseWriter, r *http.Request) {
+	state := r.URL.Query().Get("state")
+	code := "fake-code-" + state
+	c.mu.Lock()
+	transaction, exists := c.transactions[code]
+	c.mu.Unlock()
+	if !exists || r.URL.Query().Get("client_id") != transaction.clientID || r.URL.Query().Get("redirect_uri") != transaction.redirectURI || r.URL.Query().Get("nonce") != transaction.nonce || r.URL.Query().Get("code_challenge") != transaction.challenge || r.URL.Query().Get("code_challenge_method") != "S256" {
+		http.Error(w, "fake OIDC authorization rejected", http.StatusBadRequest)
+		return
+	}
+	if cookie, err := r.Cookie("buddy_e2e_subject"); err == nil && validE2ESubject(cookie.Value) {
+		transaction.subject = cookie.Value
+		transaction.email = "e2e@example.test"
+		transaction.displayName = "E2E " + cookie.Value
+		if email, err := r.Cookie("buddy_e2e_email"); err == nil && validE2EEmail(email.Value) {
+			transaction.email = email.Value
+		}
+		c.mu.Lock()
+		c.transactions[code] = transaction
+		c.mu.Unlock()
+	}
+	callback, err := url.Parse(transaction.redirectURI)
+	if err != nil {
+		http.Error(w, "fake OIDC callback rejected", http.StatusBadRequest)
+		return
+	}
+	query := callback.Query()
+	query.Set("state", state)
+	query.Set("code", code)
+	callback.RawQuery = query.Encode()
+	http.Redirect(w, r, callback.String(), http.StatusSeeOther)
+}
+
+func validE2ESubject(subject string) bool {
+	if subject == "" || len(subject) > 64 || strings.TrimSpace(subject) != subject {
+		return false
+	}
+	for _, char := range subject {
+		if !(char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z' || char >= '0' && char <= '9' || char == '-' || char == '_' || char == '.') {
+			return false
+		}
+	}
+	return true
+}
+
+func validE2EEmail(email string) bool {
+	return len(email) <= 128 && !strings.ContainsAny(email, " \t\r\n") && strings.HasSuffix(email, "@example.test") && strings.Count(email, "@") == 1
+}
+
+func e2eAuthFromEnv() (*AuthService, bool) {
+	if os.Getenv("BUDDY_E2E_AUTH") != "1" {
+		return nil, false
+	}
+	origin := strings.TrimSpace(os.Getenv("BUDDY_E2E_PUBLIC_ORIGIN"))
+	parsed, err := url.Parse(origin)
+	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return nil, false
+	}
+	config := AuthConfig{
+		Issuer: "https://fake-oidc.buddy.invalid", WebClientID: "fake-web-client",
+		WebClientSecret: "fake-web-secret", ElectronClientID: "fake-desktop-client",
+		WebRedirectURL: origin + "/v1/auth/callback", PublicOrigin: origin,
+		SessionCookie: defaultSessionCookie, CSRFCookie: defaultCSRFCookie,
+		SessionTTL: time.Hour, CookieSecure: true, Enabled: true,
+	}
+	provider := &e2eOIDCClient{issuer: config.Issuer, transactions: make(map[string]e2eOIDCTransaction)}
+	return NewAuthService(config, newE2EAccountStore(), provider), true
+}
+
+func registerE2EAuthRoutes(mux *http.ServeMux, client OIDCClient) {
+	provider, ok := client.(*e2eOIDCClient)
+	if !ok {
+		return
+	}
+	mux.Handle("GET /__e2e/oidc/authorize", http.HandlerFunc(provider.authorize))
 }
 
 func (ai *e2eFakeAI) GeneratePractice(_ context.Context, finding PracticeFinding, target string, attempt int, _ string) (string, error) {

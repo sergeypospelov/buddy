@@ -83,7 +83,11 @@ export async function run(specPaths, e2ePath = defaultE2ePath) {
   const specTexts = await Promise.all(sources.map((path) => readFile(path, 'utf8')));
   const files = await collectE2eFiles(e2ePath);
   const e2eText = (await Promise.all(files.map((file) => readFile(file, 'utf8')))).join('\n');
-  const errors = checkCoverageAcrossSpecs(specTexts, e2eText);
+  const selectedIds = new Set(specTexts.flatMap(idsFrom));
+  const scopedE2eText = specPaths?.length
+    ? e2eText.replace(/\[([A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-\d+)\]/g, (tag, id) => selectedIds.has(id) ? tag : '')
+    : e2eText;
+  const errors = checkCoverageAcrossSpecs(specTexts, scopedE2eText);
   if (errors.length) {
     throw new Error(['Specification coverage check failed:', ...errors].join('\n'));
   }
