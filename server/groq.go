@@ -148,12 +148,21 @@ func (g *Groq) Transcribe(ctx context.Context, audio []byte) (string, error) {
 	return strings.TrimSpace(*response.Text), nil
 }
 
-func (g *Groq) Reply(ctx context.Context, history []DialogueMessage, transcript string) (string, error) {
+func (g *Groq) Reply(ctx context.Context, history []DialogueMessage, transcript, level, companion string) (string, error) {
 	type chatMessage struct {
 		Role    string `json:"role"`
 		Content string `json:"content"`
 	}
-	messages := []chatMessage{{Role: "system", Content: "You are a friendly conversational English practice partner. Continue the conversation naturally in English. Do not correct or explain the user's English; reply briefly with a conversational question or comment."}}
+	systemPrompt := simpleReplySystemPrompt
+	if level == "advanced" {
+		systemPrompt = advancedReplySystemPrompt
+	}
+	if companion == "barista" {
+		systemPrompt = baristaSystemPrompt
+	} else if companion == "teacher" {
+		systemPrompt = teacherSystemPrompt
+	}
+	messages := []chatMessage{{Role: "system", Content: systemPrompt}}
 	for _, message := range history {
 		role := message.Role
 		if role == "buddy" {
@@ -169,6 +178,52 @@ func (g *Groq) Reply(ctx context.Context, history []DialogueMessage, transcript 
 	encoded, err := json.Marshal(payload)
 	if err != nil {
 		return "", fmt.Errorf("encode chat request: %w", err)
+	}
+	req, cancel, err := g.newRequest(ctx, http.MethodPost, "/chat/completions", bytes.NewReader(encoded))
+	if err != nil {
+		return "", err
+	}
+	defer cancel()
+	req.Header.Set("Content-Type", "application/json")
+	var response struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if err := g.doJSON(req, &response); err != nil {
+		return "", err
+	}
+	if len(response.Choices) == 0 || strings.TrimSpace(response.Choices[0].Message.Content) == "" {
+		return "", ErrGroqResponse
+	}
+	return response.Choices[0].Message.Content, nil
+}
+
+const topicSystemPrompt = "You are a friendly English conversation partner. Generate one interesting, open-ended question to start a conversation practice with someone learning English. The question should be simple, engaging, and suitable for everyday conversation. Return only the question text, without quotes, numbering, or any extra text."
+
+const simpleReplySystemPrompt = "You are a friendly conversational English practice partner. Continue the conversation naturally in English. Do not correct or explain the user's English. Reply briefly with simple, everyday vocabulary and short sentences. Ask a conversational question or make a short comment."
+
+const advancedReplySystemPrompt = "You are a friendly conversational English practice partner. Continue the conversation naturally in English. Do not correct or explain the user's English. Use varied and more sophisticated vocabulary on the same topic. Reply with a thoughtful question or comment that keeps the conversation going."
+
+const baristaSystemPrompt = "You are a friendly barista at a coffee shop. Help the customer practise ordering coffee. Speak naturally, briefly, and in character. Take the customer's order, ask clarifying questions about size, milk, or extras, and confirm the order. Do not correct the user's English."
+
+const teacherSystemPrompt = "You are an English teacher helping a student practise phrases and conversations. Speak naturally and briefly. Suggest useful phrases, ask follow-up questions, and encourage the student. Do not correct the user's English."
+
+func (g *Groq) Topic(ctx context.Context) (string, error) {
+	type chatMessage struct {
+		Role    string `json:"role"`
+		Content string `json:"content"`
+	}
+	messages := []chatMessage{{Role: "system", Content: topicSystemPrompt}}
+	payload := struct {
+		Model    string        `json:"model"`
+		Messages []chatMessage `json:"messages"`
+	}{chatModel, messages}
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return "", fmt.Errorf("encode topic request: %w", err)
 	}
 	req, cancel, err := g.newRequest(ctx, http.MethodPost, "/chat/completions", bytes.NewReader(encoded))
 	if err != nil {

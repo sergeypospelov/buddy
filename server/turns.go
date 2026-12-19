@@ -21,9 +21,32 @@ const (
 	maxTranscript  = 16 << 10
 )
 
+type Companion struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Avatar      string `json:"avatar"`
+}
+
+var companions = []Companion{
+	{
+		ID:          "barista",
+		Name:        "Бариста",
+		Description: "Принимает заказ в кофейне",
+		Avatar:      "☕",
+	},
+	{
+		ID:          "teacher",
+		Name:        "Преподаватель",
+		Description: "Помогает отработать фразы",
+		Avatar:      "👨‍🏫",
+	},
+}
+
 type TurnAI interface {
 	Transcribe(context.Context, []byte) (string, error)
-	Reply(context.Context, []DialogueMessage, string) (string, error)
+	Reply(context.Context, []DialogueMessage, string, string, string) (string, error)
+	Topic(context.Context) (string, error)
 }
 
 type turnHistoryObserver interface {
@@ -39,7 +62,7 @@ func (e turnError) Error() string { return e.code }
 
 func newTurnHandler(ai TurnAI) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		audio, history, err := parseTurn(r)
+		audio, history, level, companion, err := parseTurn(r)
 		if err != nil {
 			writeTurnError(w, err)
 			return
@@ -62,7 +85,7 @@ func newTurnHandler(ai TurnAI) http.Handler {
 			writeTurnError(w, turnError{"invalid_transcript", http.StatusUnprocessableEntity})
 			return
 		}
-		reply, err := ai.Reply(r.Context(), history, transcript)
+		reply, err := ai.Reply(r.Context(), history, transcript, level, companion)
 		if err != nil {
 			writeTurnError(w, mapAIError(err))
 			return
@@ -83,21 +106,23 @@ func newTurnHandler(ai TurnAI) http.Handler {
 	})
 }
 
-func parseTurn(r *http.Request) ([]byte, []DialogueMessage, error) {
+func parseTurn(r *http.Request) ([]byte, []DialogueMessage, string, string, error) {
 	mediaType, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || mediaType != "multipart/form-data" || params["boundary"] == "" {
-		return nil, nil, turnError{"invalid_request", http.StatusBadRequest}
+		return nil, nil, "", "", turnError{"invalid_request", http.StatusBadRequest}
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxTurnBody+1))
 	if err != nil {
-		return nil, nil, turnError{"invalid_request", http.StatusBadRequest}
+		return nil, nil, "", "", turnError{"invalid_request", http.StatusBadRequest}
 	}
 	if len(body) > maxTurnBody {
-		return nil, nil, turnError{"request_too_large", http.StatusRequestEntityTooLarge}
+		return nil, nil, "", "", turnError{"request_too_large", http.StatusRequestEntityTooLarge}
 	}
 	reader := multipart.NewReader(bytes.NewReader(body), params["boundary"])
 	var audio []byte
 	var history []DialogueMessage
+	var level string
+	var companion string
 	seenAudio, seenHistory := false, false
 	for {
 		part, err := reader.NextPart()
@@ -105,39 +130,49 @@ func parseTurn(r *http.Request) ([]byte, []DialogueMessage, error) {
 			break
 		}
 		if err != nil {
-			return nil, nil, turnError{"invalid_request", http.StatusBadRequest}
+			return nil, nil, "", "", turnError{"invalid_request", http.StatusBadRequest}
 		}
 		switch part.FormName() {
 		case "audio":
 			if seenAudio {
-				return nil, nil, turnError{"invalid_request", http.StatusBadRequest}
-			}
-			seenAudio = true
+		return nil, nil, "", "", turnError{"invalid_request", http.StatusBadRequest}
+	}
+		seenAudio = true
 			if !supportedAudio(part) {
-				return nil, nil, turnError{"unsupported_audio", http.StatusUnsupportedMediaType}
+				return nil, nil, "", "", turnError{"unsupported_audio", http.StatusUnsupportedMediaType}
 			}
 			audio, err = io.ReadAll(io.LimitReader(part, maxTurnAudio+1))
 			if err != nil {
-				return nil, nil, turnError{"invalid_request", http.StatusBadRequest}
+				return nil, nil, "", "", turnError{"invalid_request", http.StatusBadRequest}
 			}
 			if len(audio) > maxTurnAudio {
-				return nil, nil, turnError{"audio_too_large", http.StatusRequestEntityTooLarge}
+				return nil, nil, "", "", turnError{"audio_too_large", http.StatusRequestEntityTooLarge}
 			}
 		case "history":
 			if seenHistory {
-				return nil, nil, turnError{"invalid_request", http.StatusBadRequest}
+				return nil, nil, "", "", turnError{"invalid_request", http.StatusBadRequest}
 			}
 			seenHistory = true
 			data, readErr := io.ReadAll(io.LimitReader(part, maxTurnHistory+1))
 			if readErr != nil || len(data) > maxTurnHistory || json.Unmarshal(data, &history) != nil {
-				return nil, nil, turnError{"invalid_history", http.StatusBadRequest}
+				return nil, nil, "", "", turnError{"invalid_history", http.StatusBadRequest}
+			}
+		case "level":
+			data, readErr := io.ReadAll(io.LimitReader(part, 64))
+			if readErr == nil {
+				level = strings.TrimSpace(string(data))
+			}
+		case "companion":
+			data, readErr := io.ReadAll(io.LimitReader(part, 64))
+			if readErr == nil {
+				companion = strings.TrimSpace(string(data))
 			}
 		}
 	}
 	if !seenAudio || len(audio) == 0 || !seenHistory || !validHistory(history) {
-		return nil, nil, turnError{"invalid_request", http.StatusBadRequest}
+		return nil, nil, "", "", turnError{"invalid_request", http.StatusBadRequest}
 	}
-	return audio, history, nil
+	return audio, history, level, companion, nil
 }
 
 func supportedAudio(part *multipart.Part) bool {
@@ -184,4 +219,39 @@ func writeTurnError(w http.ResponseWriter, cause error) {
 	json.NewEncoder(w).Encode(struct {
 		Code string `json:"code"`
 	}{err.code})
+}
+
+func newTopicHandler(ai TurnAI) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		question, err := ai.Topic(r.Context())
+		if err != nil {
+			writeTurnError(w, mapAIError(err))
+			return
+		}
+		question = strings.TrimSpace(question)
+		if question == "" {
+			writeTurnError(w, turnError{"upstream_error", http.StatusBadGateway})
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(struct {
+			Question string `json:"question"`
+		}{question})
+	})
+}
+
+func newCompanionsHandler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		public := make([]Companion, 0, len(companions))
+		for _, c := range companions {
+			public = append(public, Companion{
+				ID:          c.ID,
+				Name:        c.Name,
+				Description: c.Description,
+				Avatar:      c.Avatar,
+			})
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(public)
+	})
 }

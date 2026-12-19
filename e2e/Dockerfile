@@ -11,15 +11,27 @@ RUN apt-get update \
     curl \
     xvfb \
     xauth \
+    libatk1.0-0 \
+    libatk-bridge2.0-0 \
+    libcairo2 \
+    libcups2 \
+    libdbus-1-3 \
+    libgdk-pixbuf2.0-0 \
     libgtk-3-0 \
+    libnspr4 \
     libnss3 \
-    libasound2 \
-    libgbm1 \
+    libpango-1.0-0 \
+    libpangocairo-1.0-0 \
+    libx11-xcb1 \
+    libxcomposite1 \
+    libxcursor1 \
+    libxdamage1 \
+    libxi6 \
+    libxrandr2 \
     libxss1 \
     libxtst6 \
     libnotify4 \
     libsecret-1-0 \
-    libcups2 \
   && curl -fsSL "https://go.dev/dl/go1.25.0.linux-${TARGETARCH}.tar.gz" | tar -xz -C /usr/local \
   && rm -rf /var/lib/apt/lists/*
 

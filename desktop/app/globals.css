@@ -8,6 +8,7 @@ header { display: flex; align-items: center; gap: 12px; border-bottom: 1px solid
 header { flex-wrap: wrap; }
 .conversation { flex: 1; padding: 42px 8px; overflow-y: auto; }
 .empty, .waiting { color: #77736a; text-align: center; margin-top: 20vh; }
+.topic { color: #3e5b4b; text-align: center; margin-top: 12px; }
 .message { max-width: 720px; margin: 0 auto 28px; }
 .label { color: #3e5b4b; font-size: 13px; font-weight: 700; margin-bottom: 7px; }
 .message p { margin: 0; font-size: 19px; line-height: 1.5; }
@@ -18,4 +19,24 @@ button:disabled { opacity: .55; cursor: default; }
 button.recording { background: #a64b3c; }
 footer span { color: #625f57; }
 footer small { width: 100%; color: #716d64; }
+.copy-btn { background: transparent; color: #3e5b4b; border: 1px solid #3e5b4b; font-size: 12px; padding: 4px 10px; margin-top: 6px; cursor: pointer; }
+.copy-btn:hover { background: #3e5b4b; color: white; }
+.copy-btn:disabled { opacity: .55; cursor: default; }
+.draft { color: #77736a; font-style: italic; text-align: center; margin-top: 8px; }
+.draft-block { background: #fff; border: 1px solid #dedbd2; border-radius: 10px; padding: 12px 16px; max-width: 720px; margin: 0 auto 20px; text-align: center; }
+.draft-label { color: #3e5b4b; font-size: 12px; font-weight: 700; margin-right: 8px; }
+.draft-block span[lang="en"] { font-size: 18px; font-style: italic; color: #24231f; }
+.draft-dots::after { content: '…'; animation: dots 1.5s steps(4, end) infinite; }
+@keyframes dots { 0%, 20% { color: rgba(0,0,0,0); text-shadow: .25em 0 0 rgba(0,0,0,0), .5em 0 0 rgba(0,0,0,0); } 40% { color: #24231f; text-shadow: .25em 0 0 rgba(0,0,0,0), .5em 0 0 rgba(0,0,0,0); } 60% { color: transparent; text-shadow: .25em 0 0 #24231f, .5em 0 0 rgba(0,0,0,0); } 80%, 100% { color: transparent; text-shadow: .25em 0 0 #24231f, .5em 0 0 #24231f; } }
+.companion-select { background: white; border: 1px solid #dedbd2; border-radius: 8px; padding: 6px 12px; font-size: 14px; cursor: pointer; }
+.companion-select:disabled { opacity: .55; cursor: default; }
+.microphone-select { background: white; border: 1px solid #dedbd2; border-radius: 8px; padding: 6px 12px; font-size: 14px; cursor: pointer; }
+.microphone-select:disabled { opacity: .55; cursor: default; }
+.buddy-avatar { font-size: 24px; margin-right: 8px; }
+.speak-btn { background: transparent; color: #3e5b4b; border: 1px solid #3e5b4b; font-size: 12px; padding: 4px 10px; margin-top: 6px; cursor: pointer; }
+.speak-btn:hover { background: #3e5b4b; color: white; }
+.speak-btn.speaking { background: #a64b3c; color: white; border-color: #a64b3c; }
+.speak-btn:disabled { opacity: .55; cursor: default; }
+.mic-meter { width: 120px; height: 8px; background: #dedbd2; border-radius: 4px; overflow: hidden; margin-left: 12px; }
+.mic-meter-fill { height: 100%; background: #3e5b4b; width: 0%; transition: width 50ms; }
 @media (max-width: 560px) { .shell { padding: 20px 18px; } .conversation { padding-inline: 0; } }
