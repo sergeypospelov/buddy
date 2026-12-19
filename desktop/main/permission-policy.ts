@@ -1,5 +1,4 @@
-// The Buddy window may only capture the microphone from this one origin, in the
-// main frame, and only for audio. Everything else is denied.
+// Audio capture and clipboard writes are restricted to the Buddy main frame.
 
 export const BUDDY_ORIGIN = 'http://127.0.0.1:8080';
 
@@ -18,6 +17,12 @@ export function isTrustedAudioPermission(attempt: PermissionAttempt): boolean {
   if (!attempt.isMainFrame) return false;
   if (originOf(attempt.origin) !== BUDDY_ORIGIN) return false;
   return attempt.mediaTypes.length > 0 && attempt.mediaTypes.every((type) => type === 'audio');
+}
+
+export function isTrustedClipboardWrite(attempt: Omit<PermissionAttempt, 'mediaTypes'>): boolean {
+  return attempt.permission === 'clipboard-sanitized-write'
+    && attempt.isMainFrame
+    && isTrustedNavigation(attempt.origin);
 }
 
 export function isTrustedNavigation(url: string): boolean {

@@ -92,68 +92,84 @@ func checkDigitalSilence(ctx context.Context, audio []byte) (bool, error) {
 
 var errInvalidAudio = errors.New("invalid audio")
 
-func (g *Groq) Transcribe(ctx context.Context, audio []byte) (string, error) {
+func (g *Groq) Transcribe(ctx context.Context, audio []byte) (transcription, error) {
 	silent, err := checkDigitalSilence(ctx, audio)
 	if err != nil || silent {
-		return "", err
+		return transcription{}, err
 	}
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
 	file, err := writer.CreateFormFile("file", "turn.webm")
 	if err != nil {
-		return "", fmt.Errorf("create audio form: %w", err)
+		return transcription{}, fmt.Errorf("create audio form: %w", err)
 	}
 	if _, err := file.Write(audio); err != nil {
-		return "", fmt.Errorf("write audio form: %w", err)
+		return transcription{}, fmt.Errorf("write audio form: %w", err)
 	}
 	if err := writer.WriteField("model", transcriptionModel); err != nil {
-		return "", fmt.Errorf("write model form: %w", err)
+		return transcription{}, fmt.Errorf("write model form: %w", err)
 	}
 	if err := writer.WriteField("response_format", "verbose_json"); err != nil {
-		return "", fmt.Errorf("write response format: %w", err)
+		return transcription{}, fmt.Errorf("write response format: %w", err)
+	}
+	for _, granularity := range []string{"word", "segment"} {
+		if err := writer.WriteField("timestamp_granularities[]", granularity); err != nil {
+			return transcription{}, fmt.Errorf("write timestamp granularity: %w", err)
+		}
 	}
 	if err := writer.Close(); err != nil {
-		return "", fmt.Errorf("close audio form: %w", err)
+		return transcription{}, fmt.Errorf("close audio form: %w", err)
 	}
 
 	req, cancel, err := g.newRequest(ctx, http.MethodPost, "/audio/transcriptions", &body)
 	if err != nil {
-		return "", err
+		return transcription{}, err
 	}
 	defer cancel()
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 	var response struct {
-		Text     *string `json:"text"`
-		Segments []struct {
-			NoSpeechProb *float64 `json:"no_speech_prob"`
-		} `json:"segments"`
+		Text     *string       `json:"text"`
+		Words    []groqWord    `json:"words"`
+		Segments []groqSegment `json:"segments"`
 	}
 	if err := g.doJSON(req, &response); err != nil {
-		return "", err
+		return transcription{}, err
 	}
 	if response.Text == nil {
-		return "", ErrGroqResponse
+		return transcription{}, ErrGroqResponse
 	}
 	// Never discard a turn just because of its wording. Require acoustic
 	// evidence of silence in every segment before suppressing nonempty text.
 	const noSpeechThreshold = 0.6
 	for _, segment := range response.Segments {
 		if segment.NoSpeechProb == nil || *segment.NoSpeechProb < noSpeechThreshold {
-			return strings.TrimSpace(*response.Text), nil
+			return transcriptionWithAudio(strings.TrimSpace(*response.Text), response.Words, response.Segments), nil
 		}
 	}
 	if len(response.Segments) > 0 {
-		return "", nil
+		return transcription{}, nil
 	}
-	return strings.TrimSpace(*response.Text), nil
+	return transcriptionWithAudio(strings.TrimSpace(*response.Text), response.Words, response.Segments), nil
 }
 
-func (g *Groq) Reply(ctx context.Context, history []DialogueMessage, transcript string) (string, error) {
+func (g *Groq) Reply(ctx context.Context, history []DialogueMessage, transcript string, options turnOptions) (string, error) {
 	type chatMessage struct {
 		Role    string `json:"role"`
 		Content string `json:"content"`
 	}
-	messages := []chatMessage{{Role: "system", Content: "You are a friendly conversational English practice partner. Continue the conversation naturally in English. Do not correct or explain the user's English; reply briefly with a conversational question or comment."}}
+	instruction := "Continue the conversation naturally in English, stay on the user's topic, and use the conversation history."
+	if options.partner == alexPartner {
+		instruction += " You are Alex, a friendly café barista. When the learner asks to practise ordering coffee or other café items, start a role-play as the barista and take their order. Stay in character and ask one natural question, such as 'Hi! What can I get you?' If the learner changes topics, follow their lead while remaining Alex."
+	} else {
+		instruction += " You are Buddy, a friendly conversational English tutor. Only if the learner explicitly asks to practise a specific situation, offer one natural phrase and invite them to try it. For example, a request to practise ordering coffee can start with 'Could I have a latte, please?' A statement about what the learner did is ordinary conversation."
+	}
+	if options.difficulty == advancedSpeech {
+		instruction += " Use varied, precise vocabulary from everyday spoken English. Give one main sentence with a natural reason or example, followed by at most one short follow-up. Keep the entire reply under 45 words. Sound like a friend talking out loud. Use concrete details and plain language. Skip poetic imagery, lists, and extra paragraphs. Example: 'I usually cook something quick on weeknights, especially if I get home late and still have a few things to do. What about you?'"
+	} else {
+		instruction += " Reply in one or two short, easy-to-follow sentences about one thing. When two expressions mean the same thing, choose the more familiar one, such as 'short trip' instead of 'getaway'. Avoid idioms and uncommon words."
+	}
+	instruction += " In ordinary conversation, acknowledge what the learner says or ask about it. Do not recast their sentence, correct mistakes, or turn a statement into an exercise. Example: if they say 'Yesterday I eat pizza', reply 'Nice! What kind of pizza did you have?' The separate review gives feedback."
+	messages := []chatMessage{{Role: "system", Content: instruction}}
 	for _, message := range history {
 		role := message.Role
 		if role == "buddy" {

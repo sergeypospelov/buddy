@@ -44,7 +44,7 @@ docker run --init --rm --shm-size=1g \
   -v "$PWD/e2e/test-results/video:/videos" \
   -v "$HOME/Library/Caches/buddy-playwright-linux:/home/node/.cache/ms-playwright" \
   -e BUDDY_E2E_DEMO=1 -e BUDDY_E2E_VIDEO_DIR=/videos \
-  buddy-e2e:local sh -ec 'npx --no-install playwright install ffmpeg && xvfb-run -a npm test -- --grep "\[SD-"'
+  buddy-e2e:local sh -ec 'npx --no-install playwright install ffmpeg && xvfb-run -a npm test -- --grep "\[(SD|FT|SL|CR)-"'
 ```
 
 Окно откроется только на виртуальном экране Linux внутри контейнера. Ролики появятся на Mac в `e2e/test-results/video/`. Для повторной записи без изменений достаточно `docker run`; после изменения кода пересоберите образ. Устанавливать Xvfb на Mac или передавать `.env` не нужно.
@@ -55,7 +55,7 @@ docker run --init --rm --shm-size=1g \
 cd e2e
 npx --no-install playwright install ffmpeg  # один раз: видеокодер Playwright
 BUDDY_E2E_DEMO=1 BUDDY_E2E_VIDEO_DIR="$PWD/test-results/video" \
-  xvfb-run -a npm test -- --grep '\[SD-'
+  xvfb-run -a npm test -- --grep '\[(SD|FT|SL|CR)-'
 ```
 
-Xvfb даёт Electron виртуальный экран. Playwright сам выполняет сценарии с небольшим замедлением (`slowMo: 150` мс) и записывает окно в `e2e/test-results/video/e2e-SD-*.webm`. Физический микрофон и ключ Groq не нужны. Для pull request это делает [GitHub Actions](.github/workflows/pr.yml).
+Xvfb даёт Electron виртуальный экран. Playwright сам выполняет сценарии с небольшим замедлением (`slowMo: 150` мс) и сохраняет ролики `e2e-SD-*.webm`, `e2e-FT-*.webm`, `e2e-SL-*.webm` и `e2e-CR-*.webm` в `e2e/test-results/video/`. Физический микрофон и ключ Groq не нужны. Для pull request это делает [GitHub Actions](.github/workflows/pr.yml).

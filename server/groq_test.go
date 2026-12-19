@@ -72,12 +72,19 @@ func TestGroqTranscribeContract(t *testing.T) {
 		if form.Value["model"][0] != transcriptionModel {
 			t.Errorf("model = %q", form.Value["model"][0])
 		}
+		if v := form.Value["timestamp_granularities[]"]; len(v) != 2 || v[0] != "word" || v[1] != "segment" {
+			t.Errorf("timestamp granularities = %v", v)
+		}
 		w.Header().Set("Content-Type", "application/json")
-		io.WriteString(w, `{"text":"hello"}`)
+		io.WriteString(w, `{"text":"hello","words":[{"word":"hello","start":0.1,"end":0.5}],"segments":[{"text":"hello","avg_logprob":-0.8}]}`)
 	}))
 	got, err := client.Transcribe(context.Background(), audio)
-	if err != nil || got != "hello" {
-		t.Fatalf("Transcribe = %q, %v", got, err)
+	if err != nil || got.Text != "hello" {
+		t.Fatalf("Transcribe = %+v, %v", got, err)
+	}
+	if len(got.Words) != 1 || got.Words[0].Interval == nil ||
+		*got.Words[0].Interval != (audioInterval{StartMs: 100, EndMs: 500}) || !got.Words[0].Uncertain {
+		t.Fatalf("word data = %+v", got.Words)
 	}
 }
 
@@ -143,7 +150,10 @@ func TestGroqReplyContract(t *testing.T) {
 			t.Fatal(err)
 		}
 		if payload.Model != chatModel || len(payload.Messages) != 4 {
-			t.Errorf("payload = %+v", payload)
+			t.Fatalf("payload = %+v", payload)
+		}
+		if !strings.Contains(payload.Messages[0].Content, "varied, precise vocabulary") {
+			t.Errorf("advanced instruction missing: %q", payload.Messages[0].Content)
 		}
 		wantRoles := []string{"system", "user", "assistant", "user"}
 		for i, want := range wantRoles {
@@ -154,9 +164,46 @@ func TestGroqReplyContract(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		io.WriteString(w, `{"choices":[{"message":{"content":"Nice!"}}]}`)
 	}))
-	got, err := client.Reply(context.Background(), []DialogueMessage{{Role: "user", Text: "I cook."}, {Role: "buddy", Text: "What do you cook?"}}, "Pasta.")
+	got, err := client.Reply(context.Background(), []DialogueMessage{{Role: "user", Text: "I cook."}, {Role: "buddy", Text: "What do you cook?"}}, "Pasta.", turnOptions{difficulty: advancedSpeech, partner: buddyPartner})
 	if err != nil || got != "Nice!" {
 		t.Fatalf("Reply = %q, %v", got, err)
+	}
+}
+
+func TestGroqPartnerInstructions(t *testing.T) {
+	const question = "Let's practise ordering coffee"
+	for _, tc := range []struct {
+		options turnOptions
+		role    string
+		style   string
+	}{
+		{turnOptions{difficulty: simpleSpeech, partner: buddyPartner}, "offer one natural phrase and invite them to try it", "short, easy-to-follow sentences"},
+		{turnOptions{difficulty: advancedSpeech, partner: alexPartner}, "start a role-play as the barista and take their order", "varied, precise vocabulary"},
+	} {
+		t.Run(string(tc.options.partner), func(t *testing.T) {
+			client := testGroq(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var payload struct {
+					Messages []struct {
+						Role    string
+						Content string
+					}
+				}
+				if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+					t.Errorf("decode Groq request: %v", err)
+				} else if len(payload.Messages) != 2 ||
+					payload.Messages[0].Role != "system" ||
+					!strings.Contains(payload.Messages[0].Content, tc.role) ||
+					!strings.Contains(payload.Messages[0].Content, tc.style) ||
+					payload.Messages[1].Role != "user" || payload.Messages[1].Content != question {
+					t.Errorf("unexpected Groq messages: %+v", payload.Messages)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				io.WriteString(w, `{"choices":[{"message":{"content":"Sure!"}}]}`)
+			}))
+			if reply, err := client.Reply(context.Background(), nil, question, tc.options); err != nil || reply != "Sure!" {
+				t.Fatalf("reply=%q error=%v", reply, err)
+			}
+		})
 	}
 }
 

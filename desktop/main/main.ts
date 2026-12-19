@@ -1,30 +1,33 @@
-import { app, BrowserWindow, session } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, session } from 'electron';
 import type { MediaAccessPermissionRequest } from 'electron';
+import { join } from 'node:path';
 
-import { BUDDY_ORIGIN, isTrustedAudioPermission, isTrustedNavigation } from './permission-policy';
+import { isExportHistory, writeConversation } from './conversation-export';
+import type { ExportResult } from './conversation-export';
+import { BUDDY_ORIGIN, isTrustedAudioPermission, isTrustedClipboardWrite, isTrustedNavigation } from './permission-policy';
 
-// Microphone access is granted only when both Electron permission paths agree:
-// the synchronous check and the asynchronous request.
+// Apply the same restrictions to permission checks and requests.
 function applyPermissionPolicy(): void {
   const buddySession = session.defaultSession;
 
   buddySession.setPermissionRequestHandler((_contents, permission, callback, details) => {
-    const mediaTypes = (details as MediaAccessPermissionRequest).mediaTypes ?? [];
+    const attempt = { permission, origin: details.requestingUrl, isMainFrame: details.isMainFrame };
     callback(
-      isTrustedAudioPermission({
-        permission,
-        origin: details.requestingUrl,
-        isMainFrame: details.isMainFrame,
-        mediaTypes,
+      isTrustedClipboardWrite(attempt) || isTrustedAudioPermission({
+        ...attempt,
+        mediaTypes: (details as MediaAccessPermissionRequest).mediaTypes ?? [],
       }),
     );
   });
 
   buddySession.setPermissionCheckHandler((_contents, permission, requestingOrigin, details) => {
-    return isTrustedAudioPermission({
+    const attempt = {
       permission,
       origin: details.requestingUrl ?? requestingOrigin,
       isMainFrame: details.isMainFrame,
+    };
+    return isTrustedClipboardWrite(attempt) || isTrustedAudioPermission({
+      ...attempt,
       // A missing media type means the frame did not disclose video; an explicit
       // `video` or `unknown` type is denied by the policy.
       mediaTypes: [details.mediaType ?? 'audio'],
@@ -42,6 +45,34 @@ function hardenWindow(win: BrowserWindow): void {
   win.webContents.on('will-redirect', blockUntrustedNavigation);
 }
 
+function registerConversationExport(): void {
+  const saving = new WeakSet<BrowserWindow>();
+  ipcMain.handle('buddy:export-conversation', async (event, messages: unknown): Promise<ExportResult> => {
+    const frame = event.senderFrame;
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (!win || !frame || frame !== event.sender.mainFrame || frame.origin !== BUDDY_ORIGIN
+      || saving.has(win) || !isExportHistory(messages)) return 'failed';
+
+    saving.add(win);
+    try {
+      const { canceled, filePath } = await dialog.showSaveDialog(win, {
+        title: 'Сохранить разговор в Markdown',
+        defaultPath: 'buddy-conversation.md',
+        filters: [{ name: 'Markdown', extensions: ['md'] }],
+        properties: ['showOverwriteConfirmation'],
+      });
+      if (canceled) return 'cancelled';
+      if (!filePath) return 'failed';
+      await writeConversation(filePath, messages);
+      return 'saved';
+    } catch {
+      return 'failed';
+    } finally {
+      saving.delete(win);
+    }
+  });
+}
+
 function createWindow(): void {
   const win = new BrowserWindow({
     width: 960,
@@ -52,7 +83,7 @@ function createWindow(): void {
     backgroundColor: '#f6f4ef',
     show: false,
     webPreferences: {
-      // The renderer is a plain web page: no Node.js, no preload bridge.
+      preload: join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -67,6 +98,7 @@ function createWindow(): void {
 
 app.whenReady().then(() => {
   applyPermissionPolicy();
+  registerConversationExport();
   createWindow();
 
   app.on('activate', () => {

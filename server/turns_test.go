@@ -14,6 +14,8 @@ import (
 )
 
 type fakeAI struct {
+	difficulty        speechDifficulty
+	partner           conversationPartner
 	audio             []byte
 	history           []DialogueMessage
 	transcript, reply string
@@ -21,13 +23,15 @@ type fakeAI struct {
 	err               error
 }
 
-func (f *fakeAI) Transcribe(_ context.Context, audio []byte) (string, error) {
+func (f *fakeAI) Transcribe(_ context.Context, audio []byte) (transcription, error) {
 	f.calls = append(f.calls, "transcribe")
 	f.audio = append([]byte(nil), audio...)
-	return f.transcript, f.err
+	return transcription{Text: f.transcript}, f.err
 }
-func (f *fakeAI) Reply(_ context.Context, history []DialogueMessage, transcript string) (string, error) {
+func (f *fakeAI) Reply(_ context.Context, history []DialogueMessage, transcript string, options turnOptions) (string, error) {
 	f.calls = append(f.calls, "reply")
+	f.difficulty = options.difficulty
+	f.partner = options.partner
 	f.history = append([]DialogueMessage(nil), history...)
 	if f.err != nil {
 		return "", f.err
@@ -38,7 +42,7 @@ func (f *fakeAI) Reply(_ context.Context, history []DialogueMessage, transcript 
 	return f.reply, nil
 }
 
-func turnRequest(t *testing.T, audio []byte, history string, contentType string) *http.Request {
+func turnRequest(t *testing.T, audio []byte, history string, contentType string, fields ...[2]string) *http.Request {
 	t.Helper()
 	var body bytes.Buffer
 	mw := multipart.NewWriter(&body)
@@ -48,6 +52,9 @@ func turnRequest(t *testing.T, audio []byte, history string, contentType string)
 	}
 	part.Write(audio)
 	mw.WriteField("history", history)
+	for _, field := range fields {
+		mw.WriteField(field[0], field[1])
+	}
 	mw.Close()
 	req := httptest.NewRequest(http.MethodPost, "/v1/turns", &body)
 	req.Header.Set("Content-Type", contentType+"; boundary="+mw.Boundary())
@@ -69,8 +76,69 @@ func TestTurnSuccessIsolationAndOrder(t *testing.T) {
 	if got["transcript"] != "hello" || got["reply"] != "Hi there" {
 		t.Fatalf("response=%v", got)
 	}
+	if fake.difficulty != simpleSpeech {
+		t.Fatalf("default difficulty = %q", fake.difficulty)
+	}
+	if fake.partner != buddyPartner {
+		t.Fatalf("default partner = %q", fake.partner)
+	}
 	if string(fake.audio) != "current-audio" || len(fake.history) != 2 || fake.calls[0] != "transcribe" || fake.calls[1] != "reply" {
 		t.Fatalf("fake=%+v", fake)
+	}
+}
+
+func TestTurnDifficulty(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		fields [][2]string
+		status int
+		want   speechDifficulty
+	}{
+		{"simple", [][2]string{{"difficulty", "simple"}}, http.StatusOK, simpleSpeech},
+		{"advanced", [][2]string{{"difficulty", "advanced"}}, http.StatusOK, advancedSpeech},
+		{"unknown", [][2]string{{"difficulty", "unknown"}}, http.StatusBadRequest, ""},
+		{"duplicate", [][2]string{{"difficulty", "simple"}, {"difficulty", "advanced"}}, http.StatusBadRequest, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &fakeAI{transcript: "x", reply: "y"}
+			req := turnRequest(t, []byte("audio"), "[]", "multipart/form-data", tc.fields...)
+			rr := httptest.NewRecorder()
+			newTurnHandler(fake).ServeHTTP(rr, req)
+			if rr.Code != tc.status || fake.difficulty != tc.want {
+				t.Fatalf("status=%d difficulty=%q body=%s", rr.Code, fake.difficulty, rr.Body.String())
+			}
+			if tc.status != http.StatusOK && len(fake.calls) != 0 {
+				t.Fatalf("invalid difficulty called AI: %v", fake.calls)
+			}
+		})
+	}
+}
+
+func TestTurnPartner(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		fields [][2]string
+		want   conversationPartner
+	}{
+		{"Buddy", [][2]string{{"partner", "buddy"}}, buddyPartner},
+		{"Alex", [][2]string{{"partner", "alex"}}, alexPartner},
+		{"unknown", [][2]string{{"partner", "unknown"}}, ""},
+		{"empty", [][2]string{{"partner", ""}}, ""},
+		{"duplicate", [][2]string{{"partner", "buddy"}, {"partner", "alex"}}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &fakeAI{transcript: "Hello", reply: "Hi"}
+			req := turnRequest(t, []byte("audio"), "[]", "multipart/form-data", tc.fields...)
+			response := httptest.NewRecorder()
+			newTurnHandler(fake).ServeHTTP(response, req)
+			if tc.want == "" {
+				if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "invalid_partner") || len(fake.calls) != 0 {
+					t.Fatalf("status=%d body=%s calls=%v", response.Code, response.Body, fake.calls)
+				}
+			} else if response.Code != http.StatusOK || fake.partner != tc.want {
+				t.Fatalf("status=%d body=%s partner=%q", response.Code, response.Body, fake.partner)
+			}
+		})
 	}
 }
 
