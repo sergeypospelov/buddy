@@ -17,6 +17,7 @@ type fakeAI struct {
 	audio             []byte
 	history           []DialogueMessage
 	transcript, reply string
+	level, partnerID  string
 	calls             []string
 	err               error
 }
@@ -26,9 +27,11 @@ func (f *fakeAI) Transcribe(_ context.Context, audio []byte) (string, error) {
 	f.audio = append([]byte(nil), audio...)
 	return f.transcript, f.err
 }
-func (f *fakeAI) Reply(_ context.Context, history []DialogueMessage, transcript string) (string, error) {
+func (f *fakeAI) Reply(_ context.Context, history []DialogueMessage, transcript, level, partnerID string) (string, error) {
 	f.calls = append(f.calls, "reply")
 	f.history = append([]DialogueMessage(nil), history...)
+	f.level = level
+	f.partnerID = partnerID
 	if f.err != nil {
 		return "", f.err
 	}
@@ -39,6 +42,22 @@ func (f *fakeAI) Reply(_ context.Context, history []DialogueMessage, transcript 
 }
 
 func turnRequest(t *testing.T, audio []byte, history string, contentType string) *http.Request {
+	return buildTurnRequest(t, audio, history, "", contentType)
+}
+
+func turnRequestWithLevel(t *testing.T, audio []byte, history, level string) *http.Request {
+	return buildTurnRequest(t, audio, history, level, "multipart/form-data")
+}
+
+func turnRequestWithPartner(t *testing.T, audio []byte, history, partnerID string) *http.Request {
+	return buildTurnRequestWithPartner(t, audio, history, "", partnerID, "multipart/form-data")
+}
+
+func buildTurnRequest(t *testing.T, audio []byte, history, level, contentType string) *http.Request {
+	return buildTurnRequestWithPartner(t, audio, history, level, "", contentType)
+}
+
+func buildTurnRequestWithPartner(t *testing.T, audio []byte, history, level, partnerID, contentType string) *http.Request {
 	t.Helper()
 	var body bytes.Buffer
 	mw := multipart.NewWriter(&body)
@@ -48,10 +67,30 @@ func turnRequest(t *testing.T, audio []byte, history string, contentType string)
 	}
 	part.Write(audio)
 	mw.WriteField("history", history)
+	if level != "" {
+		mw.WriteField("level", level)
+	}
+	if partnerID != "" {
+		mw.WriteField("partner_id", partnerID)
+	}
 	mw.Close()
 	req := httptest.NewRequest(http.MethodPost, "/v1/turns", &body)
 	req.Header.Set("Content-Type", contentType+"; boundary="+mw.Boundary())
 	return req
+}
+
+func TestTurnRoutesReplyToRequestedConversationPartner(t *testing.T) {
+	fake := &fakeAI{transcript: "Let's practise ordering coffee", reply: "What would you like?"}
+	recorder := httptest.NewRecorder()
+	newTurnHandler(fake).ServeHTTP(recorder, turnRequestWithPartner(t, []byte("audio"), `[]`, "barista"))
+	if recorder.Code != http.StatusOK || fake.partnerID != "barista" {
+		t.Fatalf("status=%d partner=%q body=%s", recorder.Code, fake.partnerID, recorder.Body.String())
+	}
+	bad := httptest.NewRecorder()
+	newTurnHandler(fake).ServeHTTP(bad, turnRequestWithPartner(t, []byte("audio"), `[]`, "unknown"))
+	if bad.Code != http.StatusBadRequest || !strings.Contains(bad.Body.String(), `"code":"invalid_partner"`) {
+		t.Fatalf("invalid partner status=%d body=%s", bad.Code, bad.Body.String())
+	}
 }
 
 func TestTurnSuccessIsolationAndOrder(t *testing.T) {
@@ -71,6 +110,35 @@ func TestTurnSuccessIsolationAndOrder(t *testing.T) {
 	}
 	if string(fake.audio) != "current-audio" || len(fake.history) != 2 || fake.calls[0] != "transcribe" || fake.calls[1] != "reply" {
 		t.Fatalf("fake=%+v", fake)
+	}
+	if fake.level != "simple" || fake.partnerID != "teacher" {
+		t.Fatalf("level=%q partner=%q, want default simple and teacher", fake.level, fake.partnerID)
+	}
+}
+
+func TestTurnPassesSpeechLevelWithoutChangingHistory(t *testing.T) {
+	for _, level := range []string{"simple", "advanced"} {
+		t.Run(level, func(t *testing.T) {
+			fake := &fakeAI{transcript: "hello", reply: "Hi"}
+			req := turnRequestWithLevel(t, []byte("audio"), `[{"role":"user","text":"Earlier"}]`, level)
+			rr := httptest.NewRecorder()
+			newTurnHandler(fake).ServeHTTP(rr, req)
+			if rr.Code != http.StatusOK || fake.level != level {
+				t.Fatalf("status=%d level=%q body=%s", rr.Code, fake.level, rr.Body.String())
+			}
+			if len(fake.history) != 1 || fake.history[0].Text != "Earlier" {
+				t.Fatalf("history changed: %+v", fake.history)
+			}
+		})
+	}
+}
+
+func TestTurnRejectsUnknownSpeechLevel(t *testing.T) {
+	fake := &fakeAI{transcript: "hello", reply: "Hi"}
+	rr := httptest.NewRecorder()
+	newTurnHandler(fake).ServeHTTP(rr, turnRequestWithLevel(t, []byte("audio"), `[]`, "expert"))
+	if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), `"code":"invalid_level"`) || len(fake.calls) != 0 {
+		t.Fatalf("status=%d calls=%v body=%s", rr.Code, fake.calls, rr.Body.String())
 	}
 }
 

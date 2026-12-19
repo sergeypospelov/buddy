@@ -3,7 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "playwright test",
+    "test": "env OIDC_WEB_CLIENT_SECRET=web-secret-sentinel OIDC_ELECTRON_CLIENT_SECRET=desktop-secret-sentinel BUDDY_E2E_PROVIDER_TOKEN_SENTINEL=provider-token-sentinel GROQ_API_KEY=groq-key-sentinel ELEVENLABS_API_KEY=speech-key-sentinel DATABASE_URL=postgres-credential-sentinel BUDDY_BACKEND_CREDENTIAL=backend-credential-sentinel npm run build --prefix ../desktop && test_server_dir=$(mktemp -d) && trap 'rm -rf \"$test_server_dir\"' EXIT && (cd ../server && go build -tags e2e -o \"$test_server_dir/buddy-server\" .) && env BUDDY_E2E_SERVER=\"$test_server_dir/buddy-server\" BUDDY_ENV=development BUDDY_BACKEND_ORIGIN= GROQ_API_KEY= ELEVENLABS_API_KEY= DATABASE_URL= OIDC_ISSUER= OIDC_WEB_CLIENT_ID= OIDC_WEB_CLIENT_SECRET= OIDC_ELECTRON_CLIENT_ID= OIDC_ELECTRON_CLIENT_SECRET= OIDC_WEB_REDIRECT_URI= BUDDY_PUBLIC_ORIGIN= BUDDY_BACKEND_CREDENTIAL= playwright test",
+    "test:unit": "node speech-level.test.mjs && node ../desktop/app/PartnerAvatar.test.cjs",
     "check:spec": "node spec-coverage.mjs"
   },
   "devDependencies": {

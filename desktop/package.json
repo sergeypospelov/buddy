@@ -12,6 +12,7 @@
     "test:policy": "npm run build:main && node --test dist/*.test.js"
   },
   "dependencies": {
+    "@huggingface/transformers": "^4.3.2",
     "next": "15.5.29",
     "react": "19.1.10",
     "react-dom": "19.1.10"

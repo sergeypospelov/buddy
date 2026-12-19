@@ -1,5 +1,9 @@
 {
   "name": "buddy",
   "private": true,
-  "scripts": { "start": "sh scripts/start.sh" }
+  "scripts": {
+    "start": "sh scripts/start.sh",
+    "build": "npm --prefix desktop run build",
+    "check:spec": "npm --prefix e2e run check:spec"
+  }
 }

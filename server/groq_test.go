@@ -81,6 +81,43 @@ func TestGroqTranscribeContract(t *testing.T) {
 	}
 }
 
+func TestGroqTranscribeWordsRequestsWordAndSegmentTimestamps(t *testing.T) {
+	audio := audioFixture(t, "electron-synthetic.webm")
+	client := testGroq(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mediaType, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if err != nil || mediaType != "multipart/form-data" {
+			t.Fatalf("content type: %v", err)
+		}
+		form, err := multipart.NewReader(r.Body, params["boundary"]).ReadForm(1024)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := form.Value["timestamp_granularities[]"]; len(got) != 2 || got[0] != "word" || got[1] != "segment" {
+			t.Errorf("timestamp granularities = %v", got)
+		}
+		if form.Value["response_format"][0] != "verbose_json" {
+			t.Errorf("response format = %v", form.Value["response_format"])
+		}
+		file, err := form.File["file"][0].Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer file.Close()
+		gotAudio, _ := io.ReadAll(file)
+		if !bytes.Equal(gotAudio, audio) {
+			t.Error("uploaded a different audio body")
+		}
+		io.WriteString(w, `{"text":"I go yesterday","duration":1.2,"words":[{"word":"I","start":0,"end":0.1},{"word":"go","start":0.2,"end":0.4},{"word":"yesterday","start":0.5,"end":0.9}],"segments":[{"start":0,"end":1.2,"avg_logprob":-0.1,"no_speech_prob":0.01}]}`)
+	}))
+	got, err := client.TranscribeWords(context.Background(), audio)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Text != "I go yesterday" || got.Duration != 1.2 || len(got.Words) != 3 || got.Words[1].Start != 0.2 || got.Words[1].AvgLogProb == nil || *got.Words[1].AvgLogProb != -0.1 || got.Words[1].NoSpeech == nil || *got.Words[1].NoSpeech != 0.01 {
+		t.Fatalf("word transcript = %+v", got)
+	}
+}
+
 func TestTurnGroqTranscriptionOutcome(t *testing.T) {
 	for _, tc := range []struct {
 		name, upstream string
@@ -154,9 +191,69 @@ func TestGroqReplyContract(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		io.WriteString(w, `{"choices":[{"message":{"content":"Nice!"}}]}`)
 	}))
-	got, err := client.Reply(context.Background(), []DialogueMessage{{Role: "user", Text: "I cook."}, {Role: "buddy", Text: "What do you cook?"}}, "Pasta.")
+	got, err := client.Reply(context.Background(), []DialogueMessage{{Role: "user", Text: "I cook."}, {Role: "buddy", Text: "What do you cook?"}}, "Pasta.", "simple", "teacher")
 	if err != nil || got != "Nice!" {
 		t.Fatalf("Reply = %q, %v", got, err)
+	}
+}
+
+func TestGroqReplyUsesDistinctStyleInstructionsForSameQuestion(t *testing.T) {
+	var prompts []string
+	client := testGroq(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Fatal(err)
+		}
+		prompts = append(prompts, payload.Messages[0].Content)
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"choices":[{"message":{"content":"Tell me more about it."}}]}`)
+	}))
+	history := []DialogueMessage{{Role: "user", Text: "I like hiking."}}
+	for _, level := range []string{"simple", "advanced"} {
+		if _, err := client.Reply(context.Background(), history, "What is a good trail?", level, "teacher"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(prompts) != 2 || prompts[0] == prompts[1] || !strings.Contains(prompts[0], "common everyday words") || !strings.Contains(prompts[1], "varied, precise vocabulary") {
+		t.Fatalf("style prompts = %#v", prompts)
+	}
+}
+
+func TestGroqReplyUsesPartnerSpecificSystemInstructions(t *testing.T) {
+	var prompts []string
+	client := testGroq(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Fatal(err)
+		}
+		prompts = append(prompts, payload.Messages[0].Content)
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"choices":[{"message":{"content":"Let's keep talking about coffee."}}]}`)
+	}))
+	history := []DialogueMessage{{Role: "user", Text: "I want a coffee."}}
+	for _, partnerID := range []string{"teacher", "barista"} {
+		if _, err := client.Reply(context.Background(), history, "Let's practise ordering coffee", "simple", partnerID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(prompts) != 2 || prompts[0] == prompts[1] {
+		t.Fatalf("partner prompts = %#v", prompts)
+	}
+	if !strings.Contains(prompts[0], "English conversation teacher") || !strings.Contains(prompts[0], "common everyday words") {
+		t.Errorf("teacher prompt lost role or simple style: %q", prompts[0])
+	}
+	if !strings.Contains(prompts[1], "warm and helpful barista") || !strings.Contains(prompts[1], "common everyday words") {
+		t.Errorf("barista prompt lost role or simple style: %q", prompts[1])
 	}
 }
 
