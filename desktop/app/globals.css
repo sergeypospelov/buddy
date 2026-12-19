@@ -19,3 +19,24 @@ button.recording { background: #a64b3c; }
 footer span { color: #625f57; }
 footer small { width: 100%; color: #716d64; }
 @media (max-width: 560px) { .shell { padding: 20px 18px; } .conversation { padding-inline: 0; } }
+
+.header-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+button.secondary { background: #e6e9e1; color: #314b3b; padding: 9px 13px; font-size: 13px; }
+.settings { padding: 14px 0; border-bottom: 1px solid #dedbd2; display: flex; align-items: center; flex-wrap: wrap; gap: 10px 24px; }
+.settings label { display: inline-flex; gap: 6px; flex-direction: column; font-size: 12px; color: #716d64; }
+select { font: inherit; background: #fffdf8; color: #24231f; border: 1px solid #dedbd2; border-radius: 7px; padding: 7px 10px; }
+.partner-preview { display: flex; align-items: center; gap: 9px; margin-left: auto; }
+.partner-preview strong, .partner-preview small { display: block; }
+.partner-preview strong { font-size: 14px; }
+.partner-preview small { font-size: 12px; color: #716d64; margin-top: 2px; }
+.avatar { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 50%; background: #e6e9e1; font-size: 22px; }
+.empty-state { text-align: center; }
+.empty-state .empty { margin-top: clamp(24px, 10vh, 85px); margin-bottom: 16px; }
+.warmup-question { font-size: 20px; font-weight: 600; color: #314b3b; max-width: 520px; margin: 20px auto; }
+.message-top { display: flex; gap: 12px; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+.message-top .label { margin-bottom: 0; display: flex; align-items: center; gap: 5px; }
+.message-avatar { font-size: 16px; }
+.message-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+button.text-button { padding: 4px 8px; background: transparent; color: #3e5b4b; font-size: 12px; border: 1px solid #dedbd2; font-weight: 550; }
+button.text-button:hover, button.secondary:hover { background: #dce5db; }
+@media (max-width: 640px) { .partner-preview { margin-left: 0; } .conversation { padding-top: 24px; } .message.buddy { padding-left: 15px; } }

@@ -1,0 +1,28 @@
+.review {
+  max-width: 720px;
+  margin: 20px auto 10px;
+  border-top: 1px solid #dedbd2;
+  padding-top: 18px;
+}
+.review h2 { margin: 4px 0 18px; font-size: 22px; }
+.review h3 { margin: 16px 0 9px; font-size: 16px; }
+.review h4 { margin: 0 0 8px; font-size: 14px; }
+.review p { margin: 6px 0; line-height: 1.5; }
+.note, .issue, .practice, .criterion {
+  padding: 14px;
+  border: 1px solid #dedbd2;
+  border-radius: 10px;
+  background: #fffdf8;
+}
+.note, .issue, .practice { margin-bottom: 12px; }
+.quote { font-weight: 650; color: #3e5b4b; overflow-wrap: anywhere; }
+.category { font-size: 13px; font-weight: 650; color: #915447; }
+.secondary { padding: 9px 14px; margin-top: 6px; background: transparent; color: #3e5b4b; border: 1px solid #b5c3ba; }
+.secondary:hover:not(:disabled) { background: #e6ede8; }
+.criteria { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.score { color: #3e5b4b; font-size: 22px; font-weight: 650; }
+.muted { color: #716d64; }
+.answer { display: block; margin-top: 12px; color: #716d64; font-size: 13px; }
+.practice textarea { width: 100%; padding: 10px; margin: 6px 0; border: 1px solid #bdbab1; border-radius: 8px; background: #fffdf8; resize: vertical; font: inherit; color: inherit; }
+.error { color: #a64b3c; }
+@media (max-width: 560px) { .criteria { grid-template-columns: minmax(0, 1fr); } }

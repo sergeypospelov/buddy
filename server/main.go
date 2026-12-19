@@ -56,6 +56,9 @@ func newMuxWithAI(webDir string, ai TurnAI) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", handleHealth)
 	mux.Handle("/v1/turns", methodHandler(http.MethodPost, newTurnHandler(ai)))
+	mux.Handle("/v1/review", methodHandler(http.MethodPost, newReviewHandler(ai)))
+	mux.Handle("/v1/practice", methodHandler(http.MethodPost, newPracticeHandler(ai)))
+	mux.Handle("/v1/speech", methodHandler(http.MethodPost, newSpeechHandler()))
 	mux.Handle("/", http.FileServerFS(os.DirFS(webDir)))
 	return mux
 }

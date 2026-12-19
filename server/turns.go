@@ -26,6 +26,20 @@ type TurnAI interface {
 	Reply(context.Context, []DialogueMessage, string) (string, error)
 }
 
+type ConversationSettings struct {
+	Level   string
+	Partner string
+}
+
+func (s ConversationSettings) valid() bool {
+	return (s.Level == "" || s.Level == "simple" || s.Level == "advanced") &&
+		(s.Partner == "" || s.Partner == "buddy" || s.Partner == "barista" || s.Partner == "teacher")
+}
+
+type configuredTurnAI interface {
+	ReplyWithSettings(context.Context, []DialogueMessage, string, ConversationSettings) (string, error)
+}
+
 type turnHistoryObserver interface {
 	turnHistory() string
 }
@@ -39,7 +53,7 @@ func (e turnError) Error() string { return e.code }
 
 func newTurnHandler(ai TurnAI) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		audio, history, err := parseTurn(r)
+		audio, history, settings, err := parseTurn(r)
 		if err != nil {
 			writeTurnError(w, err)
 			return
@@ -62,7 +76,12 @@ func newTurnHandler(ai TurnAI) http.Handler {
 			writeTurnError(w, turnError{"invalid_transcript", http.StatusUnprocessableEntity})
 			return
 		}
-		reply, err := ai.Reply(r.Context(), history, transcript)
+		var reply string
+		if configured, ok := ai.(configuredTurnAI); ok {
+			reply, err = configured.ReplyWithSettings(r.Context(), history, transcript, settings)
+		} else {
+			reply, err = ai.Reply(r.Context(), history, transcript)
+		}
 		if err != nil {
 			writeTurnError(w, mapAIError(err))
 			return
@@ -83,61 +102,78 @@ func newTurnHandler(ai TurnAI) http.Handler {
 	})
 }
 
-func parseTurn(r *http.Request) ([]byte, []DialogueMessage, error) {
+func parseTurn(r *http.Request) ([]byte, []DialogueMessage, ConversationSettings, error) {
+	var settings ConversationSettings
 	mediaType, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || mediaType != "multipart/form-data" || params["boundary"] == "" {
-		return nil, nil, turnError{"invalid_request", http.StatusBadRequest}
+		return nil, nil, settings, turnError{"invalid_request", http.StatusBadRequest}
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxTurnBody+1))
 	if err != nil {
-		return nil, nil, turnError{"invalid_request", http.StatusBadRequest}
+		return nil, nil, settings, turnError{"invalid_request", http.StatusBadRequest}
 	}
 	if len(body) > maxTurnBody {
-		return nil, nil, turnError{"request_too_large", http.StatusRequestEntityTooLarge}
+		return nil, nil, settings, turnError{"request_too_large", http.StatusRequestEntityTooLarge}
 	}
 	reader := multipart.NewReader(bytes.NewReader(body), params["boundary"])
 	var audio []byte
 	var history []DialogueMessage
 	seenAudio, seenHistory := false, false
+	seenSettings := map[string]bool{}
 	for {
 		part, err := reader.NextPart()
 		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
-			return nil, nil, turnError{"invalid_request", http.StatusBadRequest}
+			return nil, nil, settings, turnError{"invalid_request", http.StatusBadRequest}
 		}
 		switch part.FormName() {
 		case "audio":
 			if seenAudio {
-				return nil, nil, turnError{"invalid_request", http.StatusBadRequest}
+				return nil, nil, settings, turnError{"invalid_request", http.StatusBadRequest}
 			}
 			seenAudio = true
 			if !supportedAudio(part) {
-				return nil, nil, turnError{"unsupported_audio", http.StatusUnsupportedMediaType}
+				return nil, nil, settings, turnError{"unsupported_audio", http.StatusUnsupportedMediaType}
 			}
 			audio, err = io.ReadAll(io.LimitReader(part, maxTurnAudio+1))
 			if err != nil {
-				return nil, nil, turnError{"invalid_request", http.StatusBadRequest}
+				return nil, nil, settings, turnError{"invalid_request", http.StatusBadRequest}
 			}
 			if len(audio) > maxTurnAudio {
-				return nil, nil, turnError{"audio_too_large", http.StatusRequestEntityTooLarge}
+				return nil, nil, settings, turnError{"audio_too_large", http.StatusRequestEntityTooLarge}
 			}
 		case "history":
 			if seenHistory {
-				return nil, nil, turnError{"invalid_request", http.StatusBadRequest}
+				return nil, nil, settings, turnError{"invalid_request", http.StatusBadRequest}
 			}
 			seenHistory = true
 			data, readErr := io.ReadAll(io.LimitReader(part, maxTurnHistory+1))
 			if readErr != nil || len(data) > maxTurnHistory || json.Unmarshal(data, &history) != nil {
-				return nil, nil, turnError{"invalid_history", http.StatusBadRequest}
+				return nil, nil, settings, turnError{"invalid_history", http.StatusBadRequest}
+			}
+		case "level", "partner":
+			name := part.FormName()
+			if seenSettings[name] {
+				return nil, nil, settings, turnError{"invalid_request", http.StatusBadRequest}
+			}
+			seenSettings[name] = true
+			data, readErr := io.ReadAll(io.LimitReader(part, 64))
+			if readErr != nil {
+				return nil, nil, settings, turnError{"invalid_request", http.StatusBadRequest}
+			}
+			if name == "level" {
+				settings.Level = string(data)
+			} else {
+				settings.Partner = string(data)
 			}
 		}
 	}
-	if !seenAudio || len(audio) == 0 || !seenHistory || !validHistory(history) {
-		return nil, nil, turnError{"invalid_request", http.StatusBadRequest}
+	if !seenAudio || len(audio) == 0 || !seenHistory || !validHistory(history) || !settings.valid() {
+		return nil, nil, settings, turnError{"invalid_request", http.StatusBadRequest}
 	}
-	return audio, history, nil
+	return audio, history, settings, nil
 }
 
 func supportedAudio(part *multipart.Part) bool {

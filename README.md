@@ -21,6 +21,8 @@ Buddy — десктопное приложение для практики ра
 
 Убедитесь, что выбранный в системе микрофон доступен приложению; если система запросит разрешение на запись, предоставьте его. Для выхода нажмите `Ctrl+C` в терминале или завершите приложение (`⌘Q` на macOS). Запущенный им сервер остановится автоматически.
 
+Для озвучивания ответов на macOS используется системный синтез речи `say`. На Linux дополнительно нужен `espeak-ng` (`sudo apt install espeak-ng`).
+
 ## Проверки
 
 Ключ Groq для автоматических тестов не нужен. Если Buddy запущен, остановите его Go-сервис перед E2E: тест сам занимает порт `8080`.
@@ -55,7 +57,20 @@ docker run --init --rm --shm-size=1g \
 cd e2e
 npx --no-install playwright install ffmpeg  # один раз: видеокодер Playwright
 BUDDY_E2E_DEMO=1 BUDDY_E2E_VIDEO_DIR="$PWD/test-results/video" \
-  xvfb-run -a npm test -- --grep '\[SD-'
+  xvfb-run -a npm test -- --grep 'SD-'
 ```
 
-Xvfb даёт Electron виртуальный экран. Playwright сам выполняет сценарии с небольшим замедлением (`slowMo: 150` мс) и записывает окно в `e2e/test-results/video/e2e-SD-*.webm`. Физический микрофон и ключ Groq не нужны. Для pull request это делает [GitHub Actions](.github/workflows/pr.yml).
+Xvfb даёт Electron виртуальный экран. Playwright сам выполняет сценарии с небольшими паузами и записывает окно в `e2e/test-results/video/e2e-SD-*.webm`. Физический микрофон и ключ Groq не нужны. Для pull request это делает [GitHub Actions](.github/workflows/pr.yml).
+
+### Общее демо домашних задач
+
+После сборки приложения и установки зависимостей запустите в `e2e/`:
+
+```sh
+mkdir -p test-results/video
+npx --no-install playwright install ffmpeg
+BUDDY_E2E_DEMO=1 BUDDY_E2E_VIDEO_DIR="$PWD/test-results/video" \
+  npm test -- --grep "overview demo"
+```
+
+На Linux без экрана вместо `npm test` используйте `xvfb-run -a npm test`. Видео `e2e-overview.webm` показывает базовый диалог и доработки; в этом сценарии вместо Groq используются тестовая запись и ответы тестового бэкенда.
