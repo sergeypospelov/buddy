@@ -12,7 +12,26 @@ header { flex-wrap: wrap; }
 .label { color: #3e5b4b; font-size: 13px; font-weight: 700; margin-bottom: 7px; }
 .message p { margin: 0; font-size: 19px; line-height: 1.5; }
 .message.buddy { padding-left: 28px; }
+.actions { display: flex; gap: 12px; margin-top: 8px; }
+.text-button { padding: 4px 8px; background: transparent; color: #3e5b4b; font-size: 13px; }
+.settings { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; padding: 14px 0; border-bottom: 1px solid #dedbd2; color: #625f57; font-size: 13px; }
+.settings label { display: flex; align-items: center; gap: 6px; }
+select { max-width: 190px; border: 1px solid #d5d1c7; border-radius: 8px; padding: 7px; color: #24231f; background: #fffefa; font: inherit; }
+.persona { color: #77736a; }
+.topic { font-weight: 600; }
 footer { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; border-top: 1px solid #dedbd2; padding-top: 20px; }
+.meter { flex: 0 0 100%; height: 7px; border-radius: 6px; background: #dedbd2; overflow: hidden; }
+.meter span { display: block; height: 100%; border-radius: inherit; background: #72a27f; transition: width 80ms linear; }
+button.subtle { background: #e8e5dc; color: #3e5b4b; }
+.review, .exercise { max-width: 720px; margin: 32px auto; padding: 22px; background: #fffefa; border: 1px solid #e3dfd4; border-radius: 14px; }
+.review h2, .review h3, .exercise h3 { margin: 0 0 14px; }
+.finding { padding: 13px 0; border-top: 1px solid #e8e5dc; }
+.finding p { margin: 6px 0; font-size: 15px; }
+.criteria { display: grid; grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); gap: 10px; }
+.criteria article { padding: 12px; background: #f6f4ef; border-radius: 9px; }
+.criteria p { margin: 6px 0; font-size: 14px; }
+.exercise textarea { display: block; width: 100%; min-height: 85px; margin: 12px 0; padding: 10px; border: 1px solid #d5d1c7; border-radius: 8px; font: inherit; }
+.feedback { margin-top: 12px; padding: 12px; background: #f6f4ef; border-radius: 9px; }
 button { border: 0; border-radius: 10px; padding: 13px 25px; background: #3e5b4b; color: white; font: inherit; font-weight: 650; cursor: pointer; }
 button:disabled { opacity: .55; cursor: default; }
 button.recording { background: #a64b3c; }
