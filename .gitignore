@@ -1,9 +1,35 @@
-/.env
+# Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# IDE / OS
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db
+
+# Dependencies
+node_modules/
 desktop/node_modules/
 e2e/node_modules/
-**/test-results/
-**/playwright-report/
 
+# Build / generated output
 desktop/.next/
 desktop/out/
 desktop/dist/
+coverage/
+
+# Tests / recordings
+**/test-results/
+**/playwright-report/
+**/playwright/.cache/
+
+# Demo artifacts
+**/demo/
+**/demo-*/
+**/Recordings/
+**/*.webm
