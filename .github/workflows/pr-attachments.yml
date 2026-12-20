@@ -63,10 +63,16 @@ jobs:
           (( ${#files[@]} > 0 && ${#files[@]} <= 50 ))
           args=()
           for f in "${files[@]}"; do
-            [[ "$f" =~ ^e2e-SD-[0-9]{3}(-SD-[0-9]{3})*\.webm$ && -f "$f" && ! -L "$f" && -s "$f" ]]
-            printf '\n%s\n\n![](%s)\n' "${f%.webm}" "$f" >> "$body"
-            args+=(--attach "$f")
+            # Multi-device scenarios record one extra segment per device
+            # (e.g. e2e-SD-016-first.webm); both segments belong to the PR demo.
+            if [[ "$f" =~ ^e2e-SD-[0-9]{3}(-SD-[0-9]{3})*(-first)?\.webm$ && -f "$f" && ! -L "$f" && -s "$f" ]]; then
+              printf '\n%s\n\n![](%s)\n' "${f%.webm}" "$f" >> "$body"
+              args+=(--attach "$f")
+            else
+              echo "Skipping unexpected video file: $f" >&2
+            fi
           done
+          (( ${#args[@]} > 0 ))
           url=$(gh pr comment "$PR" --repo "$REPO" --body-file "$body" "${args[@]}")
           new=${url##*#issuecomment-}
           [[ "$new" =~ ^[0-9]+$ ]]

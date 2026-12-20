@@ -14,16 +14,31 @@ import (
 )
 
 func main() {
-	addr := flag.String("addr", "127.0.0.1:8080", "loopback address to listen on")
+	addr := flag.String("addr", "127.0.0.1:8080", "address to listen on")
 	webDir := flag.String("web", "desktop/out", "directory with the exported Next.js build")
+	dataDir := flag.String("data", defaultDataDir(), "directory with accounts, conversations and recordings")
+	tlsCert := flag.String("tls-cert", "", "optional TLS certificate for HTTPS")
+	tlsKey := flag.String("tls-key", "", "optional TLS private key for HTTPS")
 	flag.Parse()
 
-	if err := run(*addr, *webDir); err != nil {
+	if err := runWithData(*addr, *webDir, *dataDir, *tlsCert, *tlsKey); err != nil {
 		log.Fatal(err)
 	}
 }
 
+func defaultDataDir() string {
+	if dir := os.Getenv("BUDDY_DATA_DIR"); dir != "" {
+		return dir
+	}
+	return "data"
+}
+
+// run is kept for tests that only need the static server.
 func run(addr, webDir string) error {
+	return runWithData(addr, webDir, "", "", "")
+}
+
+func runWithData(addr, webDir, dataDir, tlsCert, tlsKey string) error {
 	absWeb, err := filepath.Abs(webDir)
 	if err != nil {
 		return fmt.Errorf("resolve web directory: %w", err)
@@ -31,17 +46,38 @@ func run(addr, webDir string) error {
 	if _, err := os.Stat(filepath.Join(absWeb, "index.html")); err != nil {
 		return fmt.Errorf("web build not found in %s: %w (run \"cd desktop && npm run build:ui\")", absWeb, err)
 	}
+	var store *Store
+	if dataDir != "" {
+		store, err = NewStore(dataDir)
+		if err != nil {
+			return fmt.Errorf("open data directory %s: %w", dataDir, err)
+		}
+	}
 
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           newMux(absWeb),
+		Handler:           newMuxWithStore(absWeb, store),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
-	log.Printf("Buddy server on http://%s, serving %s", addr, absWeb)
+	scheme := "http"
+	if tlsCert != "" || tlsKey != "" {
+		if tlsCert == "" || tlsKey == "" {
+			return fmt.Errorf("both -tls-cert and -tls-key are required")
+		}
+		scheme = "https"
+	}
+	log.Printf("Buddy server on %s://%s, serving %s", scheme, addr, absWeb)
+	if scheme == "https" {
+		return srv.ListenAndServeTLS(tlsCert, tlsKey)
+	}
 	return srv.ListenAndServe()
 }
 
 func newMux(webDir string) http.Handler {
+	return newMuxWithStore(webDir, nil)
+}
+
+func newMuxWithStore(webDir string, store *Store) http.Handler {
 	var ai TurnAI
 	if key := os.Getenv("GROQ_API_KEY"); key != "" {
 		ai = NewGroq(key)
@@ -49,13 +85,34 @@ func newMux(webDir string) http.Handler {
 	if ai == nil {
 		ai = e2eAI()
 	}
-	return newMuxWithAI(webDir, ai)
+	return newMuxWithAIAndStore(webDir, ai, store)
 }
 
 func newMuxWithAI(webDir string, ai TurnAI) http.Handler {
+	return newMuxWithAIAndStore(webDir, ai, nil)
+}
+
+func newMuxWithAIAndStore(webDir string, ai TurnAI, store *Store) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", handleHealth)
-	mux.Handle("/v1/turns", methodHandler(http.MethodPost, newTurnHandler(ai)))
+	mux.Handle("/v1/turns", methodHandler(http.MethodPost, newTurnHandlerWithStore(ai, store)))
+	mux.Handle("/v1/preview", methodHandler(http.MethodPost, newPreviewHandler(ai)))
+	mux.Handle("/v1/topics", methodHandler(http.MethodPost, newTopicHandlerWithStore(ai, store)))
+	mux.Handle("/v1/review", handleStatelessReview(ai))
+	mux.Handle("/v1/practice", handlePractice(ai))
+	mux.Handle("/v1/practice/feedback", handlePracticeFeedback(ai))
+	mux.Handle("/v1/auth/providers", handleAuthProviders(store))
+	mux.Handle("/v1/auth/dev", handleDevAuth(store))
+	mux.Handle("/v1/auth/google/start", handleGoogleStart(store))
+	mux.Handle("/v1/auth/google/callback", handleGoogleCallback(store))
+	mux.Handle("/v1/auth/logout", handleLogout(store))
+	mux.HandleFunc("/v1/auth/close", handleAuthClose)
+	mux.Handle("/v1/me", handleMe(store))
+	mux.Handle("/v1/memories", handleMemories(store))
+	mux.Handle("/v1/memories/", handleMemories(store))
+	mux.Handle("/v1/conversations", handleConversations(store))
+	mux.Handle("/v1/conversations/", handleConversationItem(store, ai))
+	mux.Handle("/v1/stats", handleStats(store))
 	mux.Handle("/", http.FileServerFS(os.DirFS(webDir)))
 	return mux
 }

@@ -1,7 +1,16 @@
 import { app, BrowserWindow, session } from 'electron';
 import type { MediaAccessPermissionRequest } from 'electron';
 
-import { BUDDY_ORIGIN, isTrustedAudioPermission, isTrustedNavigation } from './permission-policy';
+import {
+  BUDDY_ORIGIN,
+  configureBuddyOrigin,
+  isTrustedAudioPermission,
+  isTrustedClipboardWrite,
+  isTrustedNavigation,
+} from './permission-policy';
+
+const appURL = (process.env.BUDDY_APP_URL || BUDDY_ORIGIN).replace(/\/+$/, '');
+configureBuddyOrigin(appURL);
 
 // Microphone access is granted only when both Electron permission paths agree:
 // the synchronous check and the asynchronous request.
@@ -10,14 +19,13 @@ function applyPermissionPolicy(): void {
 
   buddySession.setPermissionRequestHandler((_contents, permission, callback, details) => {
     const mediaTypes = (details as MediaAccessPermissionRequest).mediaTypes ?? [];
-    callback(
-      isTrustedAudioPermission({
-        permission,
-        origin: details.requestingUrl,
-        isMainFrame: details.isMainFrame,
-        mediaTypes,
-      }),
-    );
+    const attempt = {
+      permission,
+      origin: details.requestingUrl,
+      isMainFrame: details.isMainFrame,
+      mediaTypes,
+    };
+    callback(isTrustedAudioPermission(attempt) || isTrustedClipboardWrite(attempt));
   });
 
   buddySession.setPermissionCheckHandler((_contents, permission, requestingOrigin, details) => {
@@ -28,6 +36,11 @@ function applyPermissionPolicy(): void {
       // A missing media type means the frame did not disclose video; an explicit
       // `video` or `unknown` type is denied by the policy.
       mediaTypes: [details.mediaType ?? 'audio'],
+    }) || isTrustedClipboardWrite({
+      permission,
+      origin: details.requestingUrl ?? requestingOrigin,
+      isMainFrame: details.isMainFrame,
+      mediaTypes: [],
     });
   });
 }
@@ -62,7 +75,9 @@ function createWindow(): void {
 
   hardenWindow(win);
   win.once('ready-to-show', () => win.show());
-  void win.loadURL(`${BUDDY_ORIGIN}/`);
+  // A published deployment sets BUDDY_APP_URL to its HTTPS address. The
+  // renderer then talks to that server; no provider key is present in Electron.
+  void win.loadURL(`${appURL}/`);
 }
 
 app.whenReady().then(() => {

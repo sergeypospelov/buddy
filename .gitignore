@@ -1,8 +1,11 @@
 /.env
+/data/
+/submission/
 desktop/node_modules/
 e2e/node_modules/
 **/test-results/
 **/playwright-report/
+server/server.exe
 
 desktop/.next/
 desktop/out/
