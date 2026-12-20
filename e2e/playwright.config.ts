@@ -7,4 +7,7 @@ export default defineConfig({
   timeout: 30_000,
   expect: { timeout: 5_000 },
   reporter: [['list']],
+  use: {
+    trace: 'retain-on-failure',
+  },
 });

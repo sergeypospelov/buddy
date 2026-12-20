@@ -13,6 +13,7 @@ export default function Home() {
   const [status, setStatus] = useState<Status>('ready');
   const [notice, setNotice] = useState('Перед первой отправкой запись и текст диалога будут переданы в Groq для обработки.');
   const [failedTurn, setFailedTurn] = useState<FailedTurn | null>(null);
+  const [copiedMessage, setCopiedMessage] = useState<number | null>(null);
   const recorder = useRef<MediaRecorder | null>(null);
   const chunks = useRef<Blob[]>([]);
   const spaceHeld = useRef(false);
@@ -69,7 +70,62 @@ export default function Home() {
   const startNewConversation = () => {
     setMessages([]);
     setFailedTurn(null);
+    setCopiedMessage(null);
     setNotice('Новый разговор начат.');
+  };
+
+  const copyMessage = async (text: string, index: number) => {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    document.body.appendChild(textarea);
+    textarea.select();
+
+    const copied = document.execCommand('copy');
+    textarea.remove();
+
+    if (!copied) {
+      setNotice('Не удалось скопировать реплику.');
+      return;
+    }
+  }
+
+  setCopiedMessage(index);
+  setNotice('Реплика скопирована.');
+};
+
+  const exportConversation = () => {
+    if (messages.length === 0) return;
+
+    const markdown = [
+      '# Разговор с Buddy',
+      '',
+      ...messages.flatMap((message) => [
+        `### ${message.role === 'user' ? 'Вы' : 'Buddy'}`,
+        '',
+        message.text,
+        '',
+      ]),
+    ].join('\n');
+
+    const blob = new Blob([markdown], {
+      type: 'text/markdown;charset=utf-8',
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+
+    link.href = url;
+    link.download = `buddy-conversation-${new Date().toISOString().slice(0, 10)}.md`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+
+    setNotice('Разговор экспортирован.');
   };
 
   const startRecording = async (fromSpace = false) => {
@@ -154,10 +210,33 @@ export default function Home() {
         <img src="/brand/bear.webp" width="51" height="56" alt="" />
         <img src="/brand/buddy.svg" width="116" height="40" alt="" />
       </h1>
-      {historyFull && <button onClick={startNewConversation}>Новый разговор</button>}
+      <div className="header-actions">
+        {messages.length > 0 && (
+          <button onClick={exportConversation}>Экспортировать разговор</button>
+        )}
+        {historyFull && <button onClick={startNewConversation}>Новый разговор</button>}
+      </div>
     </header>
     <section className="conversation" aria-live="polite">
-      {messages.length === 0 ? <p className="empty">Чтобы начать, скажите что-нибудь по-английски.</p> : messages.map((message, index) => <article className={`message ${message.role}`} key={`${message.role}-${index}`}><div className="label">{message.role === 'user' ? 'Вы' : 'Buddy'}</div><p lang="en">{message.text}</p></article>)}
+      {messages.length === 0 ? (
+        <p className="empty">Чтобы начать, скажите что-нибудь по-английски.</p>
+      ) : (
+        messages.map((message, index) => (
+          <article className={`message ${message.role}`} key={`${message.role}-${index}`}>
+            <div className="label">{message.role === 'user' ? 'Вы' : 'Buddy'}</div>
+            <p lang="en">{message.text}</p>
+            <div className="message-actions">
+              <button
+                className="message-copy"
+                aria-label={`Копировать реплику ${index + 1}`}
+                onClick={() => void copyMessage(message.text, index)}
+              >
+                {copiedMessage === index ? 'Скопировано' : 'Копировать'}
+              </button>
+            </div>
+          </article>
+        ))
+      )}
       {status === 'waiting' && <p className="waiting">Ждём ответ Buddy…</p>}
     </section>
     <footer><button className={status === 'recording' ? 'recording' : ''} onClick={() => status === 'recording' ? stopRecording() : void startRecording()} disabled={status === 'waiting' || historyFull}>{status === 'recording' ? 'Остановить и отправить' : 'Записать'}</button>{failedTurn?.retryable && <button onClick={() => void sendTurn(failedTurn.audio, failedTurn.history)} disabled={status === 'waiting'}>Повторить</button>}{failedTurn && !failedTurn.retryable && <button onClick={() => setFailedTurn(null)} disabled={status === 'waiting'}>Записать заново</button>}<span>{status === 'recording' ? 'Говорите по-английски.' : 'Зажмите пробел, чтобы говорить. Отпустите, чтобы остановить запись.'}</span>{notice && <small>{notice}</small>}</footer>

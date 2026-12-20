@@ -45,8 +45,9 @@ COPY PRODUCT.md README.md .gitignore ./
 RUN npm run build --prefix desktop
 
 RUN npm run test:policy --prefix desktop \
-  && chown -R node:node /work
-
+  && chown -R node:node /work \
+  && chown root:root /work/desktop/node_modules/electron/dist/chrome-sandbox \
+  && chmod 4755 /work/desktop/node_modules/electron/dist/chrome-sandbox
 WORKDIR /work/e2e
 
 USER node
