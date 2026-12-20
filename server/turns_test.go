@@ -16,6 +16,7 @@ import (
 type fakeAI struct {
 	audio             []byte
 	history           []DialogueMessage
+	options           ReplyOptions
 	transcript, reply string
 	calls             []string
 	err               error
@@ -26,9 +27,10 @@ func (f *fakeAI) Transcribe(_ context.Context, audio []byte) (string, error) {
 	f.audio = append([]byte(nil), audio...)
 	return f.transcript, f.err
 }
-func (f *fakeAI) Reply(_ context.Context, history []DialogueMessage, transcript string) (string, error) {
+func (f *fakeAI) Reply(_ context.Context, history []DialogueMessage, transcript string, options ReplyOptions) (string, error) {
 	f.calls = append(f.calls, "reply")
 	f.history = append([]DialogueMessage(nil), history...)
+	f.options = options
 	if f.err != nil {
 		return "", f.err
 	}
@@ -40,6 +42,13 @@ func (f *fakeAI) Reply(_ context.Context, history []DialogueMessage, transcript 
 
 func turnRequest(t *testing.T, audio []byte, history string, contentType string) *http.Request {
 	t.Helper()
+	return turnRequestFields(t, audio, history, "", "", contentType)
+}
+
+// turnRequestFields writes persona and difficulty parts only when non-empty, so
+// callers can exercise both the defaults and explicit client settings.
+func turnRequestFields(t *testing.T, audio []byte, history, persona, difficulty, contentType string) *http.Request {
+	t.Helper()
 	var body bytes.Buffer
 	mw := multipart.NewWriter(&body)
 	part, err := mw.CreatePart(textHeader("audio", "turn.webm", "audio/webm"))
@@ -48,10 +57,69 @@ func turnRequest(t *testing.T, audio []byte, history string, contentType string)
 	}
 	part.Write(audio)
 	mw.WriteField("history", history)
+	if persona != "" {
+		mw.WriteField("persona", persona)
+	}
+	if difficulty != "" {
+		mw.WriteField("difficulty", difficulty)
+	}
 	mw.Close()
 	req := httptest.NewRequest(http.MethodPost, "/v1/turns", &body)
 	req.Header.Set("Content-Type", contentType+"; boundary="+mw.Boundary())
 	return req
+}
+
+func TestTurnForwardsReplyOptions(t *testing.T) {
+	for _, tc := range []struct {
+		name, persona, difficulty string
+		want                      ReplyOptions
+		status                    int
+	}{
+		{"defaults when absent", "", "", ReplyOptions{defaultPersona, defaultDifficulty}, 200},
+		{"explicit settings", "barista", "complex", ReplyOptions{"barista", "complex"}, 200},
+		{"unknown persona", "wizard", "", ReplyOptions{}, 400},
+		{"unknown difficulty", "", "hard", ReplyOptions{}, 400},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &fakeAI{transcript: "hi", reply: "yo"}
+			req := turnRequestFields(t, []byte("x"), `[]`, tc.persona, tc.difficulty, "multipart/form-data")
+			rr := httptest.NewRecorder()
+			newTurnHandler(fake).ServeHTTP(rr, req)
+			if rr.Code != tc.status {
+				t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
+			}
+			if tc.status == 200 {
+				if fake.options != tc.want || fake.calls[len(fake.calls)-1] != "reply" {
+					t.Fatalf("options=%+v calls=%v", fake.options, fake.calls)
+				}
+				return
+			}
+			var got map[string]string
+			json.Unmarshal(rr.Body.Bytes(), &got)
+			if got["code"] != "invalid_request" || len(fake.calls) != 0 {
+				t.Fatalf("code=%v calls=%v", got, fake.calls)
+			}
+		})
+	}
+}
+
+func TestTurnRejectsDuplicateOptionParts(t *testing.T) {
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	part, _ := mw.CreatePart(textHeader("audio", "turn.webm", "audio/webm"))
+	part.Write([]byte("x"))
+	mw.WriteField("history", `[]`)
+	mw.WriteField("persona", "buddy")
+	mw.WriteField("persona", "barista")
+	mw.Close()
+	req := httptest.NewRequest(http.MethodPost, "/v1/turns", &body)
+	req.Header.Set("Content-Type", "multipart/form-data; boundary="+mw.Boundary())
+	fake := &fakeAI{transcript: "x", reply: "y"}
+	rr := httptest.NewRecorder()
+	newTurnHandler(fake).ServeHTTP(rr, req)
+	if rr.Code != 400 || len(fake.calls) != 0 {
+		t.Fatalf("status=%d calls=%v", rr.Code, fake.calls)
+	}
 }
 
 func TestTurnSuccessIsolationAndOrder(t *testing.T) {

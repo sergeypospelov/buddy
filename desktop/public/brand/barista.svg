@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Barista">
+  <circle cx="32" cy="32" r="32" fill="#e7e3d8"/>
+  <path d="M20 28h22v12a10 10 0 0 1-10 10h-2a10 10 0 0 1-10-10V28Z" fill="#344d3d"/>
+  <path d="M42 30h5a6 6 0 0 1 0 12h-4" fill="none" stroke="#344d3d" stroke-width="3"/>
+  <path d="M24 24c0-4 4-4 4-8M32 24c0-4 4-4 4-8M40 24c0-4 4-4 4-8" fill="none" stroke="#a64b3c" stroke-width="3" stroke-linecap="round"/>
+  <circle cx="31" cy="38" r="2.4" fill="#f6f4ef"/>
+  <circle cx="39" cy="38" r="2.4" fill="#f6f4ef"/>
+</svg>

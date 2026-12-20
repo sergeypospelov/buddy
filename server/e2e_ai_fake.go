@@ -45,7 +45,7 @@ func (ai *e2eFakeAI) Transcribe(_ context.Context, audio []byte) (string, error)
 	return "I like to practice English", nil
 }
 
-func (ai *e2eFakeAI) Reply(_ context.Context, history []DialogueMessage, _ string) (string, error) {
+func (ai *e2eFakeAI) Reply(_ context.Context, history []DialogueMessage, _ string, options ReplyOptions) (string, error) {
 	ai.mu.Lock()
 	defer ai.mu.Unlock()
 	if ai.retryTest {
@@ -60,6 +60,14 @@ func (ai *e2eFakeAI) Reply(_ context.Context, history []DialogueMessage, _ strin
 		}
 	}
 	ai.lastHistory = append([]DialogueMessage(nil), history...)
+	// Persona and difficulty change the reply so E2E can prove Go forwarded the
+	// client-selected settings. The defaults keep the original reply text.
+	if options.Persona == "barista" {
+		return "Welcome to the coffee shop! What can I get started for you?", nil
+	}
+	if options.Difficulty == "complex" {
+		return "That sounds absolutely delightful! Could you elaborate a little more?", nil
+	}
 	if len(history) == 2 &&
 		history[0].Role == "user" && history[0].Text == "I like to practice English" &&
 		history[1].Role == "buddy" && history[1].Text == "That sounds great!" {

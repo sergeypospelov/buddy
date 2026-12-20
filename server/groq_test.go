@@ -154,9 +154,46 @@ func TestGroqReplyContract(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		io.WriteString(w, `{"choices":[{"message":{"content":"Nice!"}}]}`)
 	}))
-	got, err := client.Reply(context.Background(), []DialogueMessage{{Role: "user", Text: "I cook."}, {Role: "buddy", Text: "What do you cook?"}}, "Pasta.")
+	got, err := client.Reply(context.Background(), []DialogueMessage{{Role: "user", Text: "I cook."}, {Role: "buddy", Text: "What do you cook?"}}, "Pasta.", ReplyOptions{Persona: "buddy", Difficulty: "simple"})
 	if err != nil || got != "Nice!" {
 		t.Fatalf("Reply = %q, %v", got, err)
+	}
+}
+
+func TestGroqSystemPromptVariesByOptions(t *testing.T) {
+	var system string
+	client := testGroq(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Fatal(err)
+		}
+		for _, message := range payload.Messages {
+			if message.Role == "system" {
+				system = message.Content
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"choices":[{"message":{"content":"ok"}}]}`)
+	}))
+	seen := map[string]ReplyOptions{}
+	for _, options := range []ReplyOptions{
+		{Persona: "buddy", Difficulty: "simple"},
+		{Persona: "barista", Difficulty: "simple"},
+		{Persona: "buddy", Difficulty: "complex"},
+		{Persona: "barista", Difficulty: "complex"},
+	} {
+		if _, err := client.Reply(context.Background(), nil, "Hello", options); err != nil {
+			t.Fatal(err)
+		}
+		if other, ok := seen[system]; ok {
+			t.Fatalf("system prompt for %+v equals the one for %+v", options, other)
+		}
+		seen[system] = options
 	}
 }
 

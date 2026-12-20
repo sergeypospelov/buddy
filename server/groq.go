@@ -148,12 +148,27 @@ func (g *Groq) Transcribe(ctx context.Context, audio []byte) (string, error) {
 	return strings.TrimSpace(*response.Text), nil
 }
 
-func (g *Groq) Reply(ctx context.Context, history []DialogueMessage, transcript string) (string, error) {
+// systemPrompt picks the partner role and the reply vocabulary from the
+// client-selected options. Unknown values fall back to the defaults.
+func systemPrompt(options ReplyOptions) string {
+	persona := "You are Buddy, a friendly conversational English practice partner."
+	switch options.Persona {
+	case "barista":
+		persona = "You are a barista taking a customer's order in a coffee shop. Stay in character, serve the order and keep up light small talk."
+	}
+	difficulty := "Reply briefly with short sentences and everyday vocabulary."
+	if options.Difficulty == "complex" {
+		difficulty = "Reply with richer, more varied vocabulary and slightly longer sentences on the same topic."
+	}
+	return persona + " " + difficulty + " Continue the conversation naturally in English. Do not correct or explain the user's English."
+}
+
+func (g *Groq) Reply(ctx context.Context, history []DialogueMessage, transcript string, options ReplyOptions) (string, error) {
 	type chatMessage struct {
 		Role    string `json:"role"`
 		Content string `json:"content"`
 	}
-	messages := []chatMessage{{Role: "system", Content: "You are a friendly conversational English practice partner. Continue the conversation naturally in English. Do not correct or explain the user's English; reply briefly with a conversational question or comment."}}
+	messages := []chatMessage{{Role: "system", Content: systemPrompt(options)}}
 	for _, message := range history {
 		role := message.Role
 		if role == "buddy" {
