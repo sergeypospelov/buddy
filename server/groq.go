@@ -92,6 +92,48 @@ func checkDigitalSilence(ctx context.Context, audio []byte) (bool, error) {
 
 var errInvalidAudio = errors.New("invalid audio")
 
+// normalizeAudio decodes a possibly unfinished Matroska/Opus stream and
+// re-encodes the decoded samples into a complete WebM/Opus file. Partial
+// MediaRecorder chunks have no final clusters or Cues, so ffmpeg may stop with
+// an error after decoding a truncated tail; samples already decoded are kept.
+func normalizeAudio(ctx context.Context, audio []byte) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	decode := exec.CommandContext(ctx, "ffmpeg", "-nostdin", "-v", "error", "-protocol_whitelist", "pipe", "-f", "matroska", "-codec_whitelist", "opus", "-threads", "1", "-probesize", "50M", "-analyzeduration", "100M", "-i", "pipe:0", "-map", "0:a:0", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", "-f", "s16le", "pipe:1")
+	decode.Stdin = bytes.NewReader(audio)
+	var pcm bytes.Buffer
+	decode.Stdout = &pcm
+	decodeErr := decode.Run()
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if pcm.Len() < 2 {
+		var exitErr *exec.ExitError
+		if decodeErr != nil && !errors.As(decodeErr, &exitErr) {
+			return nil, ErrGroqUpstream
+		}
+		return nil, errInvalidAudio
+	}
+	encode := exec.CommandContext(ctx, "ffmpeg", "-nostdin", "-v", "error", "-f", "s16le", "-ar", "16000", "-ac", "1", "-i", "pipe:0", "-map_metadata", "-1", "-fflags", "+bitexact", "-flags", "+bitexact", "-c:a", "libopus", "-b:a", "24k", "-f", "webm", "pipe:1")
+	encode.Stdin = bytes.NewReader(pcm.Bytes())
+	var out bytes.Buffer
+	encode.Stdout = &out
+	if err := encode.Run(); err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			return nil, errInvalidAudio
+		}
+		return nil, ErrGroqUpstream
+	}
+	if out.Len() == 0 {
+		return nil, errInvalidAudio
+	}
+	return out.Bytes(), nil
+}
+
 func (g *Groq) Transcribe(ctx context.Context, audio []byte) (string, error) {
 	silent, err := checkDigitalSilence(ctx, audio)
 	if err != nil || silent {
@@ -148,12 +190,30 @@ func (g *Groq) Transcribe(ctx context.Context, audio []byte) (string, error) {
 	return strings.TrimSpace(*response.Text), nil
 }
 
-func (g *Groq) Reply(ctx context.Context, history []DialogueMessage, transcript string) (string, error) {
+const (
+	teacherPrompt      = "You are Buddy, a friendly English teacher. Help the learner practise everyday situations. If asked to practise a coffee order, suggest a useful phrase and invite the learner to try it."
+	baristaPrompt      = "You are Mia, a barista in a neighbourhood cafe. Stay in character. When the customer wants to practise ordering coffee, take the order and ask about size or milk. Do not teach or give sample phrases."
+	simpleReplyPrompt  = "Reply in short phrases using everyday vocabulary and simple constructions."
+	complexReplyPrompt = "Reply using more varied vocabulary and more developed formulations on the same topic."
+)
+
+func replySystemPrompt(difficulty SpeechDifficulty, partner Partner) string {
+	role, style := teacherPrompt, simpleReplyPrompt
+	if partner == PartnerMia {
+		role = baristaPrompt
+	}
+	if difficulty == DifficultyComplex {
+		style = complexReplyPrompt
+	}
+	return role + " Continue the conversation naturally in English. " + style + " End with a conversational question or comment. Do not correct or explain the user's English."
+}
+
+func (g *Groq) Reply(ctx context.Context, history []DialogueMessage, transcript string, difficulty SpeechDifficulty, partner Partner) (string, error) {
 	type chatMessage struct {
 		Role    string `json:"role"`
 		Content string `json:"content"`
 	}
-	messages := []chatMessage{{Role: "system", Content: "You are a friendly conversational English practice partner. Continue the conversation naturally in English. Do not correct or explain the user's English; reply briefly with a conversational question or comment."}}
+	messages := []chatMessage{{Role: "system", Content: replySystemPrompt(difficulty, partner)}}
 	for _, message := range history {
 		role := message.Role
 		if role == "buddy" {
