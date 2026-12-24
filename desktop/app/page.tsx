@@ -1,22 +1,6 @@
-﻿'use client';
+'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-type Message = { role: 'user' | 'buddy'; text: string };
-type Status = 'ready' | 'recording' | 'waiting';
-type FailedTurn = { audio: Blob; history: Message[]; retryable: boolean };
-type Character = 'default' | 'barista' | 'teacher';
-type Difficulty = 'simple' | 'complex';
-
-type ReviewResult = {
-  good_phrases: { text: string; explanation: string }[];
-  mistakes: { quote: string; correction: string; explanation: string }[];
-  scores: {
-    grammar: { score: number | null; example?: string; explanation?: string; note?: string };
-    tenses: { score: number | null; example?: string; explanation?: string; note?: string };
-    vocabulary: { score: number | null; example?: string; explanation?: string; note?: string };
-    coherence: { score: number | null; example?: string; explanation?: string; note?: string };
-  };
-};
 export default function Home() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [status, setStatus] = useState<Status>('ready');
@@ -252,6 +236,7 @@ useEffect(() => {
   const historyFull = messages.length >= maxHistoryMessages;
   const currentCharacter = characters.find(c => c.id === character);
   const hasMessages = messages.length > 0;
+  const canReview = messages.length >= 2 && !reviewResult;
 return (
     <main className="shell">
       <header>
@@ -398,17 +383,7 @@ return (
         </div>
         {notice && <small>{notice}</small>}
       </footer>
+    </section>
     </main>
   );
 }
-      </section>
-  const canReview = messages.length >= 2 && !reviewResult;
-
-const maxHistoryMessages = 100;
-const topicsUrl = '/v1/topics';
-
-const characters: { id: Character; name: string; description: string }[] = [
-  { id: 'default', name: 'Buddy', description: 'РЎРѕР±РµСЃРµРґРЅРёРє РїРѕ СѓРјРѕР»С‡Р°РЅРёСЋ' },
-  { id: 'barista', name: 'Emma (Barista)', description: 'Р”СЂСѓР¶РµР»СЋР±РЅР°СЏ Р±Р°СЂРёСЃС‚Р°' },
-  { id: 'teacher', name: 'Prof. Collins', description: 'Р’РґРѕС…РЅРѕРІР»СЏСЋС‰РёР№ РїСЂРµРїРѕРґР°РІР°С‚РµР»СЊ' },
-];
