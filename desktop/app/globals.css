@@ -19,3 +19,11 @@ button.recording { background: #a64b3c; }
 footer span { color: #625f57; }
 footer small { width: 100%; color: #716d64; }
 @media (max-width: 560px) { .shell { padding: 20px 18px; } .conversation { padding-inline: 0; } }
+
+.controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0; }
+select, input { max-width: 100%; padding: 7px; border: 1px solid #bbb9ae; border-radius: 7px; background: white; font: inherit; }
+.controls button, article button, details button { padding: 6px 10px; font-size: 14px; }
+article button { margin: 6px 6px 0 0; }
+article, details { overflow-wrap: anywhere; }
+.face { display: inline-flex; vertical-align: middle; align-items: center; flex-direction: column; width: 36px; height: 36px; background: #e8d1a6; border-radius: 50%; }
+.face i { background: #503729; width: 12px; height: 2px; margin-top: 6px; border-radius: 50%; }

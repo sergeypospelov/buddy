@@ -54,10 +54,13 @@ func newMux(webDir string) http.Handler {
 
 func newMuxWithAI(webDir string, ai TurnAI) http.Handler {
 	mux := http.NewServeMux()
+	speechRoutes(mux, ai)
+	mux.HandleFunc("POST /v1/practice", practice(ai))
+	mux.HandleFunc("POST /v1/answer", answerHandler(ai))
 	mux.HandleFunc("/healthz", handleHealth)
 	mux.Handle("/v1/turns", methodHandler(http.MethodPost, newTurnHandler(ai)))
 	mux.Handle("/", http.FileServerFS(os.DirFS(webDir)))
-	return mux
+	return hosted(mux)
 }
 
 func methodHandler(method string, next http.Handler) http.Handler {

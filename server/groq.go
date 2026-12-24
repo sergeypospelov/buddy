@@ -112,6 +112,12 @@ func (g *Groq) Transcribe(ctx context.Context, audio []byte) (string, error) {
 	if err := writer.WriteField("response_format", "verbose_json"); err != nil {
 		return "", fmt.Errorf("write response format: %w", err)
 	}
+	timings, _ := ctx.Value(timingKey{}).(*[]word)
+	if timings != nil {
+		if err := writer.WriteField("timestamp_granularities[]", "word"); err != nil {
+			return "", err
+		}
+	}
 	if err := writer.Close(); err != nil {
 		return "", fmt.Errorf("close audio form: %w", err)
 	}
@@ -123,6 +129,7 @@ func (g *Groq) Transcribe(ctx context.Context, audio []byte) (string, error) {
 	defer cancel()
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 	var response struct {
+		Words []word `json:"words"`
 		Text     *string `json:"text"`
 		Segments []struct {
 			NoSpeechProb *float64 `json:"no_speech_prob"`
@@ -131,6 +138,7 @@ func (g *Groq) Transcribe(ctx context.Context, audio []byte) (string, error) {
 	if err := g.doJSON(req, &response); err != nil {
 		return "", err
 	}
+	if timings != nil { *timings = response.Words }
 	if response.Text == nil {
 		return "", ErrGroqResponse
 	}
@@ -148,12 +156,18 @@ func (g *Groq) Transcribe(ctx context.Context, audio []byte) (string, error) {
 	return strings.TrimSpace(*response.Text), nil
 }
 
+type conversationPrompt struct{}
+
 func (g *Groq) Reply(ctx context.Context, history []DialogueMessage, transcript string) (string, error) {
 	type chatMessage struct {
 		Role    string `json:"role"`
 		Content string `json:"content"`
 	}
-	messages := []chatMessage{{Role: "system", Content: "You are a friendly conversational English practice partner. Continue the conversation naturally in English. Do not correct or explain the user's English; reply briefly with a conversational question or comment."}}
+	prompt, _ := ctx.Value(conversationPrompt{}).(string)
+	if prompt == "" {
+		prompt = "You are a friendly conversational English practice partner. Continue the conversation naturally in English. Do not correct or explain the user's English; reply briefly with a conversational question or comment."
+	}
+	messages := []chatMessage{{Role: "system", Content: prompt}}
 	for _, message := range history {
 		role := message.Role
 		if role == "buddy" {
