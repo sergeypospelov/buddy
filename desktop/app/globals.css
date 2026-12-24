@@ -6,16 +6,38 @@ header { display: flex; align-items: center; gap: 12px; border-bottom: 1px solid
 .brand { margin: 0 auto 0 0; display: inline-flex; align-items: center; gap: 8px; line-height: 1; }
 .brand img { display: block; }
 header { flex-wrap: wrap; }
+.header-controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.header-controls select, .header-controls button { font-size: 13px; padding: 6px 12px; }
+.character-badge { font-size: 13px; color: #3e5b4b; font-weight: 700; margin-left: 4px; }
 .conversation { flex: 1; padding: 42px 8px; overflow-y: auto; }
 .empty, .waiting { color: #77736a; text-align: center; margin-top: 20vh; }
 .message { max-width: 720px; margin: 0 auto 28px; }
-.label { color: #3e5b4b; font-size: 13px; font-weight: 700; margin-bottom: 7px; }
+.label { color: #3e5b4b; font-size: 13px; font-weight: 700; margin-bottom: 7px; display: flex; align-items: center; gap: 8px; }
 .message p { margin: 0; font-size: 19px; line-height: 1.5; }
 .message.buddy { padding-left: 28px; }
-footer { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; border-top: 1px solid #dedbd2; padding-top: 20px; }
+.copy-btn, .speech-btn { font-size: 11px; padding: 2px 8px; border-radius: 4px; background: #dedbd2; color: #24231f; cursor: pointer; border: none; }
+.copy-btn:hover, .speech-btn:hover { background: #c9c5bc; }
+footer { display: flex; flex-direction: column; gap: 8px; border-top: 1px solid #dedbd2; padding-top: 20px; }
+.footer-controls { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.footer-controls select { font-size: 13px; padding: 6px 12px; }
 button { border: 0; border-radius: 10px; padding: 13px 25px; background: #3e5b4b; color: white; font: inherit; font-weight: 650; cursor: pointer; }
 button:disabled { opacity: .55; cursor: default; }
 button.recording { background: #a64b3c; }
 footer span { color: #625f57; }
 footer small { width: 100%; color: #716d64; }
+.mic-level-bar { width: 100%; height: 6px; background: #dedbd2; border-radius: 3px; overflow: hidden; }
+.mic-level-fill { height: 100%; background: #3e5b4b; border-radius: 3px; transition: width 50ms linear; }
+.warmup { text-align: center; margin-top: 12px; padding: 16px; background: #e8e5dd; border-radius: 12px; }
+.warmup p { font-size: 18px; margin: 0 0 8px; }
+.warmup button { font-size: 13px; padding: 6px 14px; }
+.review-section, .exercise-section { border-top: 1px solid #dedbd2; padding: 20px 0; }
+.review-section h2, .exercise-section h3 { margin: 0 0 12px; }
+.review-item { margin-bottom: 12px; padding: 12px; background: #f0eee8; border-radius: 8px; }
+.review-item .quote { font-style: italic; color: #3e5b4b; }
+.review-item .correction { color: #a64b3c; font-weight: 600; }
+.review-item .explanation { color: #625f57; font-size: 14px; }
+.score-item { margin-bottom: 8px; }
+.score-item .example { font-size: 14px; color: #3e5b4b; margin: 2px 0; }
+.exercise-section textarea { width: 100%; padding: 8px; border: 1px solid #dedbd2; border-radius: 8px; font: inherit; margin-bottom: 8px; }
+.exercise-section .feedback { padding: 12px; background: #e8f0e8; border-radius: 8px; }
 @media (max-width: 560px) { .shell { padding: 20px 18px; } .conversation { padding-inline: 0; } }
