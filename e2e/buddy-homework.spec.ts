@@ -38,7 +38,7 @@ async function portIsFree(): Promise<boolean> {
 async function waitForHealth(): Promise<void> {
   const deadline = Date.now() + 8_000;
   while (Date.now() < deadline) {
-    try { const response = await fetch(origin + "/healthz"); if (response.ok) return; } catch { /* */ }
+    try { const r = await fetch(origin + "/healthz"); if (r.ok) return; } catch { }
     await new Promise((r) => setTimeout(r, 100));
   }
   throw new Error("Go service did not become ready");
@@ -65,40 +65,38 @@ async function startGo(scratch: string): Promise<ChildProcess> {
 async function launchBuddy(userDataDir: string): Promise<ElectronApplication> {
   return await electron.launch({
     executablePath: electronExecutable(),
-async function sendTurn(page: Awaited<ReturnType<typeof electron.launch>> extends ElectronApplication ? import("@playwright/test").Page : never): Promise<void> {
+    args: [
+      join(root, "desktop"), "--enable-sandbox",
+      "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream",
+      "--use-file-for-fake-audio-capture=" + wav,
+      "--user-data-dir=" + userDataDir,
+    ],
+    env: { ...process.env, ELECTRON_ENABLE_LOGGING: "0" },
+  });
+}
+
+async function sendTurn(page: import("@playwright/test").Page): Promise<void> {
   await page.locator(".conversation").click();
   await page.keyboard.down("Space");
   await page.waitForTimeout(100);
-  await page.keyboard.up("Space");
-}
-
-function cleanup(scratch: string, app?: ElectronApplication, server?: ChildProcess): () => Promise<void> {
-  return async () => {
-    await closeBuddy(app);
-    await stopProcess(server);
-    await rm(scratch, { recursive: true, force: true });
-  };
-}
-
 // Wave 1: warm-up, copy, export
 
 test("[SD-1][SD-2][SD-3] warm-up topic", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
-  let server: ChildProcess | undefined;
-  let app: ElectronApplication | undefined;
+  let server;
+  let app;
   try {
     server = await startGo(scratch);
     app = await launchBuddy(join(scratch, "ep"));
     const page = await app.firstWindow();
     await expect(page).toHaveTitle("Buddy");
     await expect(page.locator(".warmup")).toBeVisible({ timeout: 3000 });
-    const topic1 = await page.locator(".warmup p").textContent();
-    expect(topic1).toBeTruthy();
+    const t1 = await page.locator(".warmup p").textContent();
+    expect(t1).toBeTruthy();
     await page.getByText("Another question").click();
     await page.waitForTimeout(300);
-    const topic2 = await page.locator(".warmup p").textContent();
-    expect(topic2).not.toBe(topic1);
-    // Start recording ignoring the topic
+    const t2 = await page.locator(".warmup p").textContent();
+    expect(t2).not.toBe(t1);
     await page.getByRole("button", { name: "Record" }).click();
     await expect(page.getByRole("button", { name: "Stop & send" })).toBeVisible();
     await page.getByRole("button", { name: "Stop & send" }).click();
@@ -109,8 +107,8 @@ test("[SD-1][SD-2][SD-3] warm-up topic", async () => {
 
 test("[SD-4][SD-5] copy message", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
-  let server: ChildProcess | undefined;
-  let app: ElectronApplication | undefined;
+  let server;
+  let app;
   try {
     server = await startGo(scratch);
     app = await launchBuddy(join(scratch, "ep"));
@@ -127,8 +125,8 @@ test("[SD-4][SD-5] copy message", async () => {
 
 test("[SD-6][SD-7] export conversation", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
-  let server: ChildProcess | undefined;
-  let app: ElectronApplication | undefined;
+  let server;
+  let app;
   try {
     server = await startGo(scratch);
     app = await launchBuddy(join(scratch, "ep"));
@@ -137,16 +135,12 @@ test("[SD-6][SD-7] export conversation", async () => {
     await page.waitForTimeout(500);
     await expect(page.getByText("Export .md")).toBeVisible();
   } finally {
-    await cleanup(scratch, app, server)();
-  }
-});
-
 // Wave 2: mic level, mic device
 
 test("[SD-8][SD-9][SD-10] mic level indicator", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
-  let server: ChildProcess | undefined;
-  let app: ElectronApplication | undefined;
+  let server;
+  let app;
   try {
     server = await startGo(scratch);
     app = await launchBuddy(join(scratch, "ep"));
@@ -154,31 +148,36 @@ test("[SD-8][SD-9][SD-10] mic level indicator", async () => {
     await page.getByRole("button", { name: "Record" }).click();
     await expect(page.locator(".mic-level-bar")).toBeVisible({ timeout: 2000 });
     await expect(page.locator(".mic-level-fill")).toBeVisible();
-test("[SD-11][SD-12] mic device selector", async () => {
-  const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
-  let server: ChildProcess | undefined;
-  let app: ElectronApplication | undefined;
-  try {
-    server = await startGo(scratch);
-    app = await launchBuddy(join(scratch, "ep"));
-    const page = await app.firstWindow();
-    await page.waitForTimeout(1000);
-    const sel = page.locator('select').filter({ has: page.locator('option') }).first();
-    if (await sel.isVisible()) {
-      const opts = await sel.locator('option').count();
-      expect(opts).toBeGreaterThanOrEqual(1);
-    }
+    await page.getByRole("button", { name: "Stop & send" }).click();
+    await page.waitForTimeout(300);
+    await expect(page.locator(".mic-level-bar")).toHaveCount(0);
   } finally {
     await cleanup(scratch, app, server)();
   }
 });
 
-// Wave 3: difficulty, character, tts
+test("[SD-11][SD-12] mic device selector", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
+  let server;
+  let app;
+  try {
+    server = await startGo(scratch);
+    app = await launchBuddy(join(scratch, "ep"));
+    const page = await app.firstWindow();
+    await page.waitForTimeout(1000);
+    const sel = page.locator("select").filter({ has: page.locator("option") }).first();
+    if (await sel.isVisible()) {
+      const opts = await sel.locator("option").count();
+      expect(opts).toBeGreaterThanOrEqual(1);
+    }
+  } finally {
+    await cleanup(scratch, app, server)();
+// Wave 3: difficulty, character, TTS
 
 test("[SD-13][SD-14] difficulty switch", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
-  let server: ChildProcess | undefined;
-  let app: ElectronApplication | undefined;
+  let server;
+  let app;
   try {
     server = await startGo(scratch);
     app = await launchBuddy(join(scratch, "ep"));
@@ -187,8 +186,8 @@ test("[SD-13][SD-14] difficulty switch", async () => {
     await page.waitForTimeout(500);
     const cnt = await page.locator(".message").count();
     expect(cnt).toBeGreaterThanOrEqual(2);
-    const diffSel = page.locator('select').filter({ has: page.locator('option[value="complex"]') });
-    await diffSel.selectOption("complex");
+    const ds = page.locator("select").filter({ has: page.locator('option[value="complex"]') });
+    await ds.selectOption("complex");
     await expect(page.locator(".message")).toHaveCount(cnt);
   } finally {
     await cleanup(scratch, app, server)();
@@ -197,14 +196,14 @@ test("[SD-13][SD-14] difficulty switch", async () => {
 
 test("[SD-15][SD-16][SD-17] character selection", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
-  let server: ChildProcess | undefined;
-  let app: ElectronApplication | undefined;
+  let server;
+  let app;
   try {
     server = await startGo(scratch);
     app = await launchBuddy(join(scratch, "ep"));
     const page = await app.firstWindow();
-    const charSel = page.locator('select').filter({ has: page.locator('option[value="teacher"]') });
-    await charSel.selectOption("teacher");
+    const cs = page.locator("select").filter({ has: page.locator('option[value="teacher"]') });
+    await cs.selectOption("teacher");
     await expect(page.getByText("Prof. Collins")).toBeVisible();
   } finally {
     await cleanup(scratch, app, server)();
@@ -213,8 +212,8 @@ test("[SD-15][SD-16][SD-17] character selection", async () => {
 
 test("[SD-18][SD-19][SD-20] speak button", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
-  let server: ChildProcess | undefined;
-  let app: ElectronApplication | undefined;
+  let server;
+  let app;
   try {
     server = await startGo(scratch);
     app = await launchBuddy(join(scratch, "ep"));
@@ -224,18 +223,13 @@ test("[SD-18][SD-19][SD-20] speak button", async () => {
     await expect(page.getByRole("button", { name: "Speak" })).toBeVisible();
     await page.getByRole("button", { name: "Speak" }).click();
     await page.waitForTimeout(200);
-    // Either Stop or Speak could be visible due to async speech synth
     await expect(page.getByRole("button", { name: /Speak|Stop/ })).toBeVisible();
   } finally {
-    await cleanup(scratch, app, server)();
-  }
-});
-
 // Wave 4: review, scores, exercise
 
 test("[SD-21][SD-22][SD-23][SD-24][SD-25][SD-26] review endpoint", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
-  let server: ChildProcess | undefined;
+  let server;
   try {
     server = await startGo(scratch);
     const resp = await fetch(origin + "/v1/review", {
@@ -263,46 +257,30 @@ test("[SD-21][SD-22][SD-23][SD-24][SD-25][SD-26] review endpoint", async () => {
 
 test("[SD-27][SD-28] exercise endpoint", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
-  let server: ChildProcess | undefined;
+  let server;
   try {
     server = await startGo(scratch);
     const mistake = { quote: "I goes", correction: "I go", explanation: "agreement" };
-    const startResp = await fetch(origin + "/v1/exercise", {
+    const sr = await fetch(origin + "/v1/exercise", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ mistake }),
     });
-    expect(startResp.ok).toBeTruthy();
-    const startData = await startResp.json();
-    expect(startData.prompt).toBeDefined();
-    expect(startData.prompt.length).toBeGreaterThan(0);
-    const checkResp = await fetch(origin + "/v1/exercise", {
+    expect(sr.ok).toBeTruthy();
+    const sd = await sr.json();
+    expect(sd.prompt).toBeDefined();
+    expect(sd.prompt.length).toBeGreaterThan(0);
+    const cr = await fetch(origin + "/v1/exercise", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ mistake, user_answer: "I played guitar" }),
     });
-    expect(checkResp.ok).toBeTruthy();
-    const checkData = await checkResp.json();
-    expect(checkData.feedback).toBeDefined();
-    expect(checkData.can_retry).toBe(true);
+    expect(cr.ok).toBeTruthy();
+    const cd = await cr.json();
+    expect(cd.feedback).toBeDefined();
+    expect(cd.can_retry).toBe(true);
   } finally {
     await stopProcess(server);
     await rm(scratch, { recursive: true, force: true });
   }
 });
-    await page.getByRole("button", { name: "Stop & send" }).click();
-    await page.waitForTimeout(300);
-    await expect(page.locator(".mic-level-bar")).toHaveCount(0);
-  } finally {
-    await cleanup(scratch, app, server)();
-  }
-});
-    args: [
-      join(root, "desktop"), "--enable-sandbox",
-      "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream",
-      "--use-file-for-fake-audio-capture=" + wav,
-      "--user-data-dir=" + userDataDir,
-    ],
-    env: { ...process.env, ELECTRON_ENABLE_LOGGING: "0" },
-  });
-}
