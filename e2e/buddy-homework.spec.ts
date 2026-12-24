@@ -81,7 +81,7 @@ async function sendTurn(page) {
   await page.waitForTimeout(100);
   await page.keyboard.up("Space");
 }
-test("[SD-001][SD-002][SD-003] warm-up topic", async () => {
+test("[SD-101][SD-102][SD-103] warm-up topic", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
   let server;
   let app;
@@ -101,11 +101,11 @@ test("[SD-001][SD-002][SD-003] warm-up topic", async () => {
     await expect(page.getByRole("button", { name: "Stop & send" })).toBeVisible();
     await page.getByRole("button", { name: "Stop & send" }).click();
   } finally {
-    await cleanup(scratch, app, server)();
+    await closeBuddy(app); await stopProcess(server); await rm(scratch, { recursive: true, force: true });
   }
 });
 
-test("[SD-004][SD-005] copy message", async () => {
+test("[SD-104][SD-105] copy message", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
   let server;
   let app;
@@ -119,11 +119,11 @@ test("[SD-004][SD-005] copy message", async () => {
     await page.getByRole("button", { name: "Copy" }).first().click();
     await expect(page.getByText("Copied")).toBeVisible();
   } finally {
-    await cleanup(scratch, app, server)();
+    await closeBuddy(app); await stopProcess(server); await rm(scratch, { recursive: true, force: true });
   }
 });
 
-test("[SD-006][SD-007] export conversation", async () => {
+test("[SD-106][SD-107] export conversation", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
   let server;
   let app;
@@ -135,11 +135,11 @@ test("[SD-006][SD-007] export conversation", async () => {
     await page.waitForTimeout(500);
     await expect(page.getByText("Export .md")).toBeVisible();
   } finally {
-    await cleanup(scratch, app, server)();
+    await closeBuddy(app); await stopProcess(server); await rm(scratch, { recursive: true, force: true });
   }
 });
 
-test("[SD-008][SD-009][SD-010] mic level indicator", async () => {
+test("[SD-108][SD-109][SD-110] mic level indicator", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
   let server;
   let app;
@@ -154,11 +154,11 @@ test("[SD-008][SD-009][SD-010] mic level indicator", async () => {
     await page.waitForTimeout(300);
     await expect(page.locator(".mic-level-bar")).toHaveCount(0);
   } finally {
-    await cleanup(scratch, app, server)();
+    await closeBuddy(app); await stopProcess(server); await rm(scratch, { recursive: true, force: true });
   }
 });
 
-test("[SD-011][SD-012] mic device selector", async () => {
+test("[SD-111][SD-112] mic device selector", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
   let server;
   let app;
@@ -173,11 +173,13 @@ test("[SD-011][SD-012] mic device selector", async () => {
       expect(opts).toBeGreaterThanOrEqual(1);
     }
   } finally {
-    await cleanup(scratch, app, server)();
+    await closeBuddy(app);
+    await stopProcess(server);
+    await rm(scratch, { recursive: true, force: true });
   }
 });
 
-test("[SD-013][SD-014] difficulty switch", async () => {
+test("[SD-113][SD-114] difficulty switch", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
   let server;
   let app;
@@ -193,11 +195,11 @@ test("[SD-013][SD-014] difficulty switch", async () => {
     await ds.selectOption("complex");
     await expect(page.locator(".message")).toHaveCount(cnt);
   } finally {
-    await cleanup(scratch, app, server)();
+    await closeBuddy(app); await stopProcess(server); await rm(scratch, { recursive: true, force: true });
   }
 });
 
-test("[SD-015][SD-016][SD-017] character selection", async () => {
+test("[SD-115][SD-116][SD-117] character selection", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
   let server;
   let app;
@@ -209,11 +211,11 @@ test("[SD-015][SD-016][SD-017] character selection", async () => {
     await cs.selectOption("teacher");
     await expect(page.getByText("Prof. Collins")).toBeVisible();
   } finally {
-    await cleanup(scratch, app, server)();
+    await closeBuddy(app); await stopProcess(server); await rm(scratch, { recursive: true, force: true });
   }
 });
 
-test("[SD-018][SD-019][SD-020] speak button", async () => {
+test("[SD-118][SD-119][SD-120] speak button", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
   let server;
   let app;
@@ -228,11 +230,11 @@ test("[SD-018][SD-019][SD-020] speak button", async () => {
     await page.waitForTimeout(200);
     await expect(page.getByRole("button", { name: /Speak|Stop/ })).toBeVisible();
   } finally {
-    await cleanup(scratch, app, server)();
+    await closeBuddy(app); await stopProcess(server); await rm(scratch, { recursive: true, force: true });
   }
 });
 
-test("[SD-021][SD-022][SD-023][SD-024][SD-025][SD-026] review endpoint", async () => {
+test("[SD-121][SD-122][SD-123][SD-124][SD-125][SD-126] review endpoint", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
   let server;
   try {
@@ -260,7 +262,7 @@ test("[SD-021][SD-022][SD-023][SD-024][SD-025][SD-026] review endpoint", async (
   }
 });
 
-test("[SD-027][SD-028] exercise endpoint", async () => {
+test("[SD-127][SD-128] exercise endpoint", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
   let server;
   try {
