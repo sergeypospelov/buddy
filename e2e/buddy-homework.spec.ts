@@ -16,18 +16,18 @@ const electronDir = join(root, "desktop", "node_modules", "electron");
 const wav = join(import.meta.dirname, "fixtures", "speech.wav");
 const origin = "http://127.0.0.1:8080";
 
-async function closeBuddy(app: ElectronApplication | undefined): Promise<void> {
+async function closeBuddy(app) {
   if (!app) return;
   await app.close();
 }
 
-function electronExecutable(): string {
+function electronExecutable() {
   return process.platform === "darwin"
     ? join(electronDir, "dist", "Electron.app", "Contents", "MacOS", "Electron")
     : join(electronDir, "dist", "electron");
 }
 
-async function portIsFree(): Promise<boolean> {
+async function portIsFree() {
   return new Promise((resolveFree) => {
     const socket = createConnection({ host: "127.0.0.1", port: 8080 });
     socket.once("connect", () => { socket.destroy(); resolveFree(false); });
@@ -35,7 +35,7 @@ async function portIsFree(): Promise<boolean> {
   });
 }
 
-async function waitForHealth(): Promise<void> {
+async function waitForHealth() {
   const deadline = Date.now() + 8_000;
   while (Date.now() < deadline) {
     try { const r = await fetch(origin + "/healthz"); if (r.ok) return; } catch { }
@@ -44,16 +44,16 @@ async function waitForHealth(): Promise<void> {
   throw new Error("Go service did not become ready");
 }
 
-async function stopProcess(child: ChildProcess | undefined): Promise<void> {
+async function stopProcess(child) {
   if (!child || child.exitCode !== null) return;
   child.kill("SIGTERM");
-  await new Promise<void>((resolveExit) => {
+  await new Promise((resolveExit) => {
     const timer = setTimeout(() => { child.kill("SIGKILL"); resolveExit(); }, 2_000);
     child.once("exit", () => { clearTimeout(timer); resolveExit(); });
   });
 }
 
-async function startGo(scratch: string): Promise<ChildProcess> {
+async function startGo(scratch) {
   if (!(await portIsFree())) throw new Error("port 8080 in use");
   const binary = join(scratch, "buddy-server");
   execFileSync("go", ["build", "-tags", "e2e", "-o", binary, "."], { cwd: join(root, "server"), stdio: "pipe" });
@@ -62,7 +62,7 @@ async function startGo(scratch: string): Promise<ChildProcess> {
   catch (error) { await stopProcess(child); throw error; }
 }
 
-async function launchBuddy(userDataDir: string): Promise<ElectronApplication> {
+async function launchBuddy(userDataDir) {
   return await electron.launch({
     executablePath: electronExecutable(),
     args: [
@@ -75,13 +75,13 @@ async function launchBuddy(userDataDir: string): Promise<ElectronApplication> {
   });
 }
 
-async function sendTurn(page: import("@playwright/test").Page): Promise<void> {
+async function sendTurn(page) {
   await page.locator(".conversation").click();
   await page.keyboard.down("Space");
   await page.waitForTimeout(100);
-// Wave 1: warm-up, copy, export
-
-test("[SD-1][SD-2][SD-3] warm-up topic", async () => {
+  await page.keyboard.up("Space");
+}
+test("[SD-001][SD-002][SD-003] warm-up topic", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
   let server;
   let app;
@@ -105,7 +105,7 @@ test("[SD-1][SD-2][SD-3] warm-up topic", async () => {
   }
 });
 
-test("[SD-4][SD-5] copy message", async () => {
+test("[SD-004][SD-005] copy message", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
   let server;
   let app;
@@ -123,7 +123,7 @@ test("[SD-4][SD-5] copy message", async () => {
   }
 });
 
-test("[SD-6][SD-7] export conversation", async () => {
+test("[SD-006][SD-007] export conversation", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
   let server;
   let app;
@@ -135,9 +135,11 @@ test("[SD-6][SD-7] export conversation", async () => {
     await page.waitForTimeout(500);
     await expect(page.getByText("Export .md")).toBeVisible();
   } finally {
-// Wave 2: mic level, mic device
+    await cleanup(scratch, app, server)();
+  }
+});
 
-test("[SD-8][SD-9][SD-10] mic level indicator", async () => {
+test("[SD-008][SD-009][SD-010] mic level indicator", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
   let server;
   let app;
@@ -156,7 +158,7 @@ test("[SD-8][SD-9][SD-10] mic level indicator", async () => {
   }
 });
 
-test("[SD-11][SD-12] mic device selector", async () => {
+test("[SD-011][SD-012] mic device selector", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
   let server;
   let app;
@@ -172,9 +174,10 @@ test("[SD-11][SD-12] mic device selector", async () => {
     }
   } finally {
     await cleanup(scratch, app, server)();
-// Wave 3: difficulty, character, TTS
+  }
+});
 
-test("[SD-13][SD-14] difficulty switch", async () => {
+test("[SD-013][SD-014] difficulty switch", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
   let server;
   let app;
@@ -194,7 +197,7 @@ test("[SD-13][SD-14] difficulty switch", async () => {
   }
 });
 
-test("[SD-15][SD-16][SD-17] character selection", async () => {
+test("[SD-015][SD-016][SD-017] character selection", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
   let server;
   let app;
@@ -210,7 +213,7 @@ test("[SD-15][SD-16][SD-17] character selection", async () => {
   }
 });
 
-test("[SD-18][SD-19][SD-20] speak button", async () => {
+test("[SD-018][SD-019][SD-020] speak button", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
   let server;
   let app;
@@ -225,9 +228,11 @@ test("[SD-18][SD-19][SD-20] speak button", async () => {
     await page.waitForTimeout(200);
     await expect(page.getByRole("button", { name: /Speak|Stop/ })).toBeVisible();
   } finally {
-// Wave 4: review, scores, exercise
+    await cleanup(scratch, app, server)();
+  }
+});
 
-test("[SD-21][SD-22][SD-23][SD-24][SD-25][SD-26] review endpoint", async () => {
+test("[SD-021][SD-022][SD-023][SD-024][SD-025][SD-026] review endpoint", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
   let server;
   try {
@@ -255,7 +260,7 @@ test("[SD-21][SD-22][SD-23][SD-24][SD-25][SD-26] review endpoint", async () => {
   }
 });
 
-test("[SD-27][SD-28] exercise endpoint", async () => {
+test("[SD-027][SD-028] exercise endpoint", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
   let server;
   try {
