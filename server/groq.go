@@ -259,39 +259,123 @@ func (g *Groq) doJSON(req *http.Request, target any) error {
 	}
 	return nil
 }
-func (g *Groq) Review(_ context.Context, messages []DialogueMessage) (ReviewResult, error) {
-	// Заглушка: возвращаем демо-разбор, пока нет реальной AI-генерации.
-	// В реальном продакшене здесь будет запрос к LLM.
-	score := func(v int) *int { return &v }(4)
-	noScore := func(v int) *int { return &v }(3)
-	return ReviewResult{
-		GoodPhrases: []struct {
-			Text        string `json:"text"`
-			Explanation string `json:"explanation"`
-		}{
-			{Text: "I like to practice English", Explanation: "Clear and correct statement."},
-		},
-		Mistakes: []Mistake{
-			{Quote: "I goes to store", Correction: "I go to the store", Explanation: "Subject-verb agreement."},
-		},
-		Scores: struct {
-			Grammar     ScoreItem `json:"grammar"`
-			Tenses      ScoreItem `json:"tenses"`
-			Vocabulary  ScoreItem `json:"vocabulary"`
-			Coherence   ScoreItem `json:"coherence"`
-		}{
-			Grammar:    ScoreItem{Score: score, Example: "I like to practice English", Explanation: "Correct subject-verb usage."},
-			Tenses:     ScoreItem{Score: nil, Note: "Недостаточно данных"},
-			Vocabulary: ScoreItem{Score: noScore, Example: "I like", Explanation: "Good basic vocabulary."},
-			Coherence:  ScoreItem{Score: score, Example: "Dialogue flow", Explanation: "Good conversational flow."},
-		},
-	}, nil
+func (g *Groq) doChat(ctx context.Context, system, userMsg string) (string, error) {
+	type chatMessage struct {
+		Role    string `json:"role"`
+		Content string `json:"content"`
+	}
+	messages := []chatMessage{
+		{Role: "system", Content: system},
+		{Role: "user", Content: userMsg},
+	}
+	payload := struct {
+		Model    string        `json:"model"`
+		Messages []chatMessage `json:"messages"`
+		MaxTokens int          `json:"max_tokens,omitempty"`
+	}{chatModel, messages, 2048}
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return "", fmt.Errorf("encode chat request: %w", err)
+	}
+	req, cancel, err := g.newRequest(ctx, http.MethodPost, "/chat/completions", bytes.NewReader(encoded))
+	if err != nil {
+		return "", err
+	}
+	defer cancel()
+	req.Header.Set("Content-Type", "application/json")
+	var response struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if err := g.doJSON(req, &response); err != nil {
+		return "", err
+	}
+	if len(response.Choices) == 0 || strings.TrimSpace(response.Choices[0].Message.Content) == "" {
+		return "", ErrGroqResponse
+	}
+	return strings.TrimSpace(response.Choices[0].Message.Content), nil
 }
 
-func (g *Groq) StartExercise(_ context.Context, _ Mistake) (string, error) {
-	return "Describe what you did yesterday using Past Simple.", nil
+func (g *Groq) Review(ctx context.Context, messages []DialogueMessage) (ReviewResult, error) {
+	var dialogue string
+	for _, m := range messages {
+		dialogue += m.Role + ": " + m.Text + "\n"
+	}
+	system := `You are an expert English teacher reviewing a conversation. Analyze the dialogue above according to the schema below and respond with ONLY valid JSON (no markdown, no extra text).
+
+Schema:
+{
+  "good_phrases": [
+    {"text": "...exact quote from the user...", "explanation": "...why it's good..."}
+  ],
+  "mistakes": [
+    {"quote": "...exact quote from the user with the mistake...", "correction": "...corrected version...", "explanation": "...grammar rule or explanation..."}
+  ],
+  "scores": {
+    "grammar": {"score": <int 1-5 or null>, "example": "...example from dialogue...", "explanation": "...brief explanation..."},
+    "tenses": {"score": <int 1-5 or null>, "example": "...example from dialogue...", "explanation": "...brief explanation..."},
+    "vocabulary": {"score": <int 1-5 or null>, "example": "...example from dialogue...", "explanation": "...brief explanation..."},
+    "coherence": {"score": <int 1-5 or null>, "example": "...example from dialogue...", "explanation": "...brief explanation..."}
+  }
 }
 
-func (g *Groq) CheckAnswer(_ context.Context, _ Mistake, _ string) (string, bool, error) {
-	return "Good attempt! Pay attention to using Past Simple correctly.", true, nil
+Rules:
+- good_phrases and mistakes are arrays; include at least one entry if applicable, or empty arrays [] if none.
+- scores for each criterion: score is 1-5 (or null if insufficient data), example may be omitted if no example, explanation may be omitted.
+- Focus on the user's speech, not the assistant's.`
+	raw, err := g.doChat(ctx, system, dialogue)
+	if err != nil {
+		return ReviewResult{}, err
+	}
+	// Try to find JSON block in case LLM wraps it in markdown
+	jsonStr := raw
+	if idx := strings.Index(raw, "{"); idx >= 0 {
+		jsonStr = raw[idx:]
+	}
+	if idx := strings.LastIndex(jsonStr, "}"); idx >= 0 {
+		jsonStr = jsonStr[:idx+1]
+	}
+	var result ReviewResult
+	if err := json.Unmarshal([]byte(jsonStr), &result); err != nil {
+		return ReviewResult{}, fmt.Errorf("parse review result: %w (raw: %s)", err, raw)
+	}
+	return result, nil
+}
+
+func (g *Groq) StartExercise(ctx context.Context, mistake Mistake) (string, error) {
+	system := `You are an English teacher. Based on the mistake below, create a short practice exercise (2-3 sentences) that helps the student practise the correct form. Write the prompt in Russian. Keep it brief and focused.`
+	userMsg := fmt.Sprintf("Mistake: %q -> Correction: %q. Explanation: %s", mistake.Quote, mistake.Correction, mistake.Explanation)
+	return g.doChat(ctx, system, userMsg)
+}
+
+func (g *Groq) CheckAnswer(ctx context.Context, mistake Mistake, userAnswer string) (string, bool, error) {
+	system := `You are an English teacher. The student made this mistake and now attempts a corrected answer. Evaluate their answer and respond with ONLY valid JSON (no markdown, no extra text): {"feedback": "...explanation in Russian...", "can_retry": true/false}
+
+can_retry should be true if the answer still contains the same mistake or needs more practice, false if the answer is good.`
+	userMsg := fmt.Sprintf("Mistake: %q -> Correction: %q. Explanation: %s\n\nStudent's answer: %s", mistake.Quote, mistake.Correction, mistake.Explanation, userAnswer)
+	raw, err := g.doChat(ctx, system, userMsg)
+	if err != nil {
+		return "", false, err
+	}
+	jsonStr := raw
+	if idx := strings.Index(raw, "{"); idx >= 0 {
+		jsonStr = raw[idx:]
+	}
+	if idx := strings.LastIndex(jsonStr, "}"); idx >= 0 {
+		jsonStr = jsonStr[:idx+1]
+	}
+	var check struct {
+		Feedback string `json:"feedback"`
+		CanRetry bool   `json:"can_retry"`
+	}
+	if err := json.Unmarshal([]byte(jsonStr), &check); err != nil {
+		return "", false, fmt.Errorf("parse check result: %w (raw: %s)", err, raw)
+	}
+	if check.Feedback == "" {
+		check.Feedback = raw
+	}
+	return check.Feedback, check.CanRetry, nil
 }

@@ -200,6 +200,9 @@ const sendTurn = async (audio: Blob, history: Message[] = messages) => {
     const token = ++sessionToken.current;
     cancelled.current = false;
     pendingStart.current = { token, fromSpace };
+    // Закрываем старую статистику — она больше не актуальна
+    setReviewResult(null);
+    setExercise(null);
     try {
       const constraints: MediaStreamConstraints = { audio: selectedMicId ? { deviceId: { exact: selectedMicId } } : true, video: false };
       const stream = await navigator.mediaDevices.getUserMedia(constraints);
