@@ -5,7 +5,6 @@ package main
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"os"
 	"slices"
@@ -45,7 +44,7 @@ func (ai *e2eFakeAI) Transcribe(_ context.Context, audio []byte) (string, error)
 	return "I like to practice English", nil
 }
 
-func (ai *e2eFakeAI) Reply(_ context.Context, history []DialogueMessage, _ string) (string, error) {
+func (ai *e2eFakeAI) Reply(_ context.Context, history []DialogueMessage, _ string, _ ReplyOptions) (string, error) {
 	ai.mu.Lock()
 	defer ai.mu.Unlock()
 	if ai.retryTest {
@@ -67,12 +66,39 @@ func (ai *e2eFakeAI) Reply(_ context.Context, history []DialogueMessage, _ strin
 	}
 	return "That sounds great!", nil
 }
+	func (ai *e2eFakeAI) Review(_ context.Context, messages []DialogueMessage) (ReviewResult, error) {
+	score := func(v int) *int { return &v }(4)
+	noScore := func(v int) *int { return &v }(3)
+	return ReviewResult{
+		GoodPhrases: []struct {
+			Text        string `json:"text"`
+			Explanation string `json:"explanation"`
+		}{
+			{Text: "I like to practice English", Explanation: "Clear and correct statement."},
+		},
+		Mistakes: []Mistake{
+			{Quote: "I goes to store", Correction: "I go to the store", Explanation: "Subject-verb agreement."},
+		},
+		Scores: struct {
+			Grammar     ScoreItem `json:"grammar"`
+			Tenses      ScoreItem `json:"tenses"`
+			Vocabulary  ScoreItem `json:"vocabulary"`
+			Coherence   ScoreItem `json:"coherence"`
+		}{
+			Grammar:    ScoreItem{Score: score, Example: "I like to practice English", Explanation: "Correct subject-verb usage."},
+			Tenses:     ScoreItem{Score: nil, Note: "Недостаточно данных"},
+			Vocabulary: ScoreItem{Score: noScore, Example: "I like", Explanation: "Good basic vocabulary."},
+			Coherence:  ScoreItem{Score: score, Example: "Dialogue flow", Explanation: "Good conversational flow."},
+		},
+	}, nil
+}
 
-func (ai *e2eFakeAI) turnHistory() string {
-	ai.mu.Lock()
-	defer ai.mu.Unlock()
-	data, _ := json.Marshal(ai.lastHistory)
-	return string(data)
+func (ai *e2eFakeAI) StartExercise(_ context.Context, _ Mistake) (string, error) {
+	return "Расскажите о вчерашнем дне, используя Past Simple.", nil
+}
+
+func (ai *e2eFakeAI) CheckAnswer(_ context.Context, _ Mistake, _ string) (string, bool, error) {
+	return "Хорошо! Обратите внимание на правильное использование Past Simple.", true, nil
 }
 
 func e2eAI() TurnAI {
