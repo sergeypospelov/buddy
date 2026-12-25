@@ -5,7 +5,6 @@ package main
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"os"
 	"slices"
@@ -67,13 +66,7 @@ func (ai *e2eFakeAI) Reply(_ context.Context, history []DialogueMessage, _ strin
 	}
 	return "That sounds great!", nil
 }
-	ai.mu.Lock()
-	defer ai.mu.Unlock()
-	data, _ := json.Marshal(ai.lastHistory)
-	return string(data)
-}
-
-func (ai *e2eFakeAI) Review(_ context.Context, messages []DialogueMessage) (ReviewResult, error) {
+	func (ai *e2eFakeAI) Review(_ context.Context, messages []DialogueMessage) (ReviewResult, error) {
 	score := func(v int) *int { return &v }(4)
 	noScore := func(v int) *int { return &v }(3)
 	return ReviewResult{

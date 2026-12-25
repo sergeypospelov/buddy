@@ -22,5 +22,8 @@
     "@types/react-dom": "19.3.0",
     "electron": "38.8.6",
     "typescript": "5.9.3"
+  },
+  "allowScripts": {
+    "electron": true
   }
 }

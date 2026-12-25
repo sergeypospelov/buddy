@@ -259,3 +259,39 @@ func (g *Groq) doJSON(req *http.Request, target any) error {
 	}
 	return nil
 }
+func (g *Groq) Review(_ context.Context, messages []DialogueMessage) (ReviewResult, error) {
+	// Заглушка: возвращаем демо-разбор, пока нет реальной AI-генерации.
+	// В реальном продакшене здесь будет запрос к LLM.
+	score := func(v int) *int { return &v }(4)
+	noScore := func(v int) *int { return &v }(3)
+	return ReviewResult{
+		GoodPhrases: []struct {
+			Text        string `json:"text"`
+			Explanation string `json:"explanation"`
+		}{
+			{Text: "I like to practice English", Explanation: "Clear and correct statement."},
+		},
+		Mistakes: []Mistake{
+			{Quote: "I goes to store", Correction: "I go to the store", Explanation: "Subject-verb agreement."},
+		},
+		Scores: struct {
+			Grammar     ScoreItem `json:"grammar"`
+			Tenses      ScoreItem `json:"tenses"`
+			Vocabulary  ScoreItem `json:"vocabulary"`
+			Coherence   ScoreItem `json:"coherence"`
+		}{
+			Grammar:    ScoreItem{Score: score, Example: "I like to practice English", Explanation: "Correct subject-verb usage."},
+			Tenses:     ScoreItem{Score: nil, Note: "Недостаточно данных"},
+			Vocabulary: ScoreItem{Score: noScore, Example: "I like", Explanation: "Good basic vocabulary."},
+			Coherence:  ScoreItem{Score: score, Example: "Dialogue flow", Explanation: "Good conversational flow."},
+		},
+	}, nil
+}
+
+func (g *Groq) StartExercise(_ context.Context, _ Mistake) (string, error) {
+	return "Describe what you did yesterday using Past Simple.", nil
+}
+
+func (g *Groq) CheckAnswer(_ context.Context, _ Mistake, _ string) (string, bool, error) {
+	return "Good attempt! Pay attention to using Past Simple correctly.", true, nil
+}

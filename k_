@@ -1,0 +1,21 @@
+ PULL_REQUEST.md                                    |  46 [32m+++[m
+ desktop/app/globals.css                            |  26 [32m+[m[31m-[m
+ desktop/app/page.tsx                               | 431 [32m++++++++++++++++[m[31m-----[m
+ e2e/buddy-homework.spec.ts                         | 293 [32m++++++++++++++[m
+ .../2026-12-24-buddy-homework-b/.openspec.yaml     |   2 [32m+[m
+ .../changes/2026-12-24-buddy-homework-b/design.md  | 179 [32m+++++++++[m
+ .../2026-12-24-buddy-homework-b/proposal.md        |  44 [32m+++[m
+ .../specs/spoken-dialogue/spec.md                  | 160 [32m++++++++[m
+ .../changes/2026-12-24-buddy-homework-b/tasks.md   |  87 [32m+++++[m
+ openspec/specs/spoken-dialogue/spec.md             | 111 [32m++++++[m
+ server/e2e_ai_fake.go                              |  39 [32m+[m[31m-[m
+ server/groq.go                                     |  19 [32m+[m[31m-[m
+ server/groq_smoke_test.go                          |   2 [32m+[m[31m-[m
+ server/groq_test.go                                |   2 [32m+[m[31m-[m
+ server/main.go                                     |   3 [32m+[m
+ server/review.go                                   | 123 [32m++++++[m
+ server/review_test.go                              | 173 [32m+++++++++[m
+ server/topics.go                                   |  47 [32m+++[m
+ server/turns.go                                    |  53 [32m++[m[31m-[m
+ server/turns_test.go                               |   2 [32m+[m[31m-[m
+ 20 files changed, 1725 insertions(+), 117 deletions(-)

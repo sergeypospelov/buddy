@@ -237,29 +237,43 @@ const sendTurn = async (audio: Blob, history: Message[] = messages) => {
   };
   const requestReview = useCallback(async () => {
     if (messages.length < 2) return;
+    setNotice('Requesting review...');
     try {
       const response = await fetch('/v1/review', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ messages }),
       });
-      if (!response.ok) throw new Error();
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({}));
+        throw new Error(body.code || response.statusText);
+      }
       setReviewResult(await response.json() as ReviewResult);
-    } catch { }
+      setNotice('');
+    } catch (e) {
+      setNotice(`Review failed: ${e instanceof Error ? e.message : 'unknown error'}`);
+    }
   }, [messages]);
   const handleExercise = useCallback(async (mistake: { quote: string; correction: string; explanation: string }, userAnswer?: string) => {
+    setNotice('Requesting exercise...');
     try {
       const response = await fetch('/v1/exercise', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(userAnswer ? { mistake, user_answer: userAnswer } : { mistake }),
       });
-      if (!response.ok) throw new Error();
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({}));
+        throw new Error(body.code || response.statusText);
+      }
       const data = await response.json();
       if (userAnswer) {
         setExercise(prev => prev ? { ...prev, feedback: data.feedback, canRetry: data.can_retry } : null);
       } else {
         setExercise({ mistake, prompt: data.prompt });
       }
-    } catch { }
+      setNotice('');
+    } catch (e) {
+      setNotice(`Exercise failed: ${e instanceof Error ? e.message : 'unknown error'}`);
+    }
   }, []);
   const fetchTopic = useCallback(async () => {
     try {
