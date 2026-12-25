@@ -31,10 +31,48 @@ export default function Home() {
 const maxHistoryMessages = 100;
 const topicsUrl = '/v1/topics';
 
-const characters: { id: Character; name: string; description: string }[] = [
-  { id: 'default', name: 'Buddy', description: 'Default' },
-  { id: 'barista', name: 'Emma (Barista)', description: 'Barista' },
-  { id: 'teacher', name: 'Prof. Collins', description: 'Teacher' },
+const characters: { id: Character; name: string; description: string; avatar: (size: number) => React.ReactNode }[] = [
+  {
+    id: 'default', name: 'Buddy', description: 'Default',
+    avatar: (s) => <img src="/brand/bear.webp" width={s} height={s} alt="" style={{ borderRadius: '50%', objectFit: 'cover' }} />,
+  },
+  {
+    id: 'barista', name: 'Emma (Barista)', description: 'Barista',
+    avatar: (s) => (
+      <svg width={s} height={s} viewBox="0 0 64 64" fill="none" aria-label="Barista avatar">
+        <circle cx="32" cy="32" r="32" fill="#6F4E37" />
+        <circle cx="32" cy="24" r="10" fill="#D4A574" />
+        <circle cx="29" cy="22" r="1.5" fill="#333" />
+        <circle cx="35" cy="22" r="1.5" fill="#333" />
+        <path d="M26 16 Q32 12 38 16" stroke="#333" strokeWidth="1.5" fill="none" />
+        <rect x="24" y="34" width="16" height="20" rx="2" fill="#FFF" />
+        <rect x="26" y="40" width="12" height="2" rx="1" fill="#6F4E37" />
+        <rect x="26" y="44" width="12" height="2" rx="1" fill="#6F4E37" />
+        <ellipse cx="32" cy="38" rx="3" ry="2" fill="#D4A574" />
+      </svg>
+    ),
+  },
+  {
+    id: 'teacher', name: 'Prof. Collins', description: 'Teacher',
+    avatar: (s) => (
+      <svg width={s} height={s} viewBox="0 0 64 64" fill="none" aria-label="Teacher avatar">
+        <circle cx="32" cy="32" r="32" fill="#2E4057" />
+        <circle cx="32" cy="24" r="10" fill="#F0D5B0" />
+        <circle cx="29" cy="22" r="1.5" fill="#333" />
+        <circle cx="35" cy="22" r="1.5" fill="#333" />
+        <rect x="22" y="12" width="20" height="4" rx="2" fill="#555" />
+        <rect x="22" y="12" width="14" height="4" rx="2" fill="#888" />
+        <path d="M26 16 Q32 12 38 16" stroke="#333" strokeWidth="1.5" fill="none" />
+        <rect x="22" y="34" width="20" height="18" rx="2" fill="#E8D5B7" />
+        <rect x="24" y="38" width="6" height="4" fill="#FFF" stroke="#999" strokeWidth="0.5" />
+        <rect x="34" y="38" width="6" height="4" fill="#FFF" stroke="#999" strokeWidth="0.5" />
+        <rect x="24" y="44" width="6" height="4" fill="#FFF" stroke="#999" strokeWidth="0.5" />
+        <rect x="34" y="44" width="6" height="4" fill="#FFF" stroke="#999" strokeWidth="0.5" />
+        <circle cx="40" cy="16" r="5" fill="#E8D5B7" />
+        <circle cx="40" cy="16" r="3" fill="#FFF" />
+      </svg>
+    ),
+  },
 ];
 
 type Message = { role: 'user' | 'buddy'; text: string };
@@ -260,7 +298,9 @@ return (
     <main className="shell">
       <header>
         <h1 className="brand" aria-label="buddy" lang="en">
-          <img src="/brand/bear.webp" width="51" height="56" alt="" />
+          <span className="character-avatar">
+            {currentCharacter?.avatar(51)}
+          </span>
           <img src="/brand/buddy.svg" width="116" height="40" alt="" />
           {character !== 'default' && currentCharacter && (
             <span className="character-badge">{currentCharacter.name}</span>
@@ -293,7 +333,14 @@ return (
         ) : messages.map((msg, idx) => (
           <article className={`message ${msg.role}`} key={`${msg.role}-${idx}`}>
             <div className="label">
-              {msg.role === 'user' ? 'You' : (currentCharacter?.name || 'Buddy')}
+              {msg.role === 'user' ? 'You' : (
+                <>
+                  <span className="msg-avatar">
+                    {currentCharacter?.avatar(20)}
+                  </span>
+                  {currentCharacter?.name || 'Buddy'}
+                </>
+              )}
               <button className="copy-btn" onClick={() => copyMessage(msg.text, idx)}>
                 {copiedIndex === idx ? 'Copied' : 'Copy'}
               </button>
