@@ -90,7 +90,26 @@ const stopSpeech = useCallback(() => {
     analyserRef.current = null; setMicLevel(0);
   }, []);
   const copyMessage = useCallback(async (text: string, index: number) => {
-    try { await navigator.clipboard.writeText(text); setCopiedIndex(index); setTimeout(() => setCopiedIndex(null), 2000); } catch { }
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.left = '-9999px';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        document.execCommand('copy');
+        ta.remove();
+      } catch (e2) {
+        console.error('copy failed (both methods)', e2);
+        return;
+      }
+    }
+    setCopiedIndex(index);
+    setTimeout(() => setCopiedIndex(null), 2000);
   }, []);
   const exportConversation = useCallback(() => {
     const lines: string[] = ['# Conversation with Buddy', ''];
